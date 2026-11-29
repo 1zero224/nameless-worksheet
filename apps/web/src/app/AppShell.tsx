@@ -17,6 +17,8 @@ import { type Permission, ROLE_LABELS, type WorksheetSummary } from '@nw/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  Check,
+  ChevronDown,
   FileText,
   FolderKanban,
   HardDrive,
@@ -26,11 +28,12 @@ import {
   Pencil,
   Plus,
   Settings,
+  Table2,
   Trash2,
   Users,
 } from 'lucide-react';
 import { LayoutGroup, motion } from 'motion/react';
-import { createContext, type ReactNode, useContext, useState } from 'react';
+import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { apiFetch } from '@/api/client.js';
@@ -129,7 +132,7 @@ function SortableTopWorksheetTab({
       {...attributes}
       {...listeners}
       className={cn(
-        'group relative flex h-11 shrink-0 items-center select-none transition-colors duration-150',
+        'group relative flex h-full shrink-0 items-center select-none transition-colors duration-150',
         !isActive && 'text-zinc-500 hover:text-zinc-950',
         isActive && 'text-zinc-950',
         isDragging && 'z-30 opacity-90 shadow-md ring-1 ring-black/15 bg-white',
@@ -208,6 +211,21 @@ export function AppShell() {
   const [editingWs, setEditingWs] = useState<WorksheetSummary | null>(null);
   const [deletingWs, setDeletingWs] = useState<WorksheetSummary | null>(null);
   const [rightSlotEl, setRightSlotEl] = useState<HTMLDivElement | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const el = navRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || e.deltaY === 0) return;
+      e.preventDefault();
+      const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      el.scrollLeft += delta;
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, []);
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -315,18 +333,19 @@ export function AppShell() {
 
           <span className="hidden h-4 w-px shrink-0 bg-black/[0.08] lg:inline-block" />
 
-          {/* 左侧主区：任务看板 + 多工作表标签页（共享 layoutId 底部指示条）+ 新建表 */}
+          {/* 左侧主区：任务看板 + 多工作表标签页（共享 layoutId 底部指示条）+ 新建表 + 展开全部标签 */}
           <LayoutGroup id="topbar-tabs">
             <nav
+              ref={navRef}
               aria-label="主导航"
               data-testid="top-nav-tabs"
-              className="no-scrollbar flex h-11 min-w-0 flex-1 items-center gap-0.5 overflow-x-auto"
+              className="tabs-hover-scrollbar flex h-11 min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overflow-y-hidden"
             >
               <NavLink
                 to="/"
                 end
                 className={cn(
-                  'relative flex h-11 shrink-0 items-center gap-1.5 px-2.5 text-sm transition-colors duration-150 select-none',
+                  'relative flex h-full shrink-0 items-center gap-1.5 px-2.5 text-sm transition-colors duration-150 select-none',
                   isBoardActive
                     ? 'font-semibold text-zinc-950'
                     : 'text-zinc-500 hover:text-zinc-950',
@@ -354,7 +373,7 @@ export function AppShell() {
                 to="/docs"
                 data-testid="topbar-docs-tab"
                 className={cn(
-                  'relative flex h-11 shrink-0 items-center gap-1.5 px-2.5 text-sm transition-colors duration-150 select-none',
+                  'relative flex h-full shrink-0 items-center gap-1.5 px-2.5 text-sm transition-colors duration-150 select-none',
                   isDocsActive
                     ? 'font-semibold text-zinc-950'
                     : 'text-zinc-500 hover:text-zinc-950',
@@ -381,7 +400,7 @@ export function AppShell() {
               <span className="mx-1 h-4 w-px shrink-0 bg-black/[0.08]" />
 
               <div
-                className="flex h-11 shrink-0 items-center gap-0.5"
+                className="flex h-full shrink-0 items-center gap-0.5"
                 data-testid="topbar-worksheets"
               >
                 <DndContext
@@ -418,6 +437,64 @@ export function AppShell() {
               </button>
             </nav>
           </LayoutGroup>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                title="展开所有标签"
+                aria-label="展开所有标签列表"
+                data-testid="topbar-all-tabs-trigger"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[2px] text-zinc-400 transition-all duration-150 hover:bg-black/[0.04] hover:text-zinc-950 active:scale-95 cursor-pointer"
+              >
+                <ChevronDown className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              data-testid="topbar-all-tabs-menu"
+              className="max-h-[min(70vh,420px)] min-w-[200px] max-w-[280px] overflow-y-auto"
+            >
+              <DropdownMenuItem
+                onSelect={() => navigate('/')}
+                className={cn(isBoardActive && 'bg-black/[0.03] font-semibold text-zinc-950')}
+              >
+                <Kanban className="h-3.5 w-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
+                <span className="flex-1 truncate">任务看板</span>
+                {isBoardActive && <Check className="h-3.5 w-3.5 shrink-0 text-zinc-900" />}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() => navigate('/docs')}
+                className={cn(isDocsActive && 'bg-black/[0.03] font-semibold text-zinc-950')}
+              >
+                <FileText className="h-3.5 w-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
+                <span className="flex-1 truncate">通用文档</span>
+                {isDocsActive && <Check className="h-3.5 w-3.5 shrink-0 text-zinc-900" />}
+              </DropdownMenuItem>
+              {topbarWorksheets.length > 0 && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel className="px-2.5 py-1 text-[11px] font-medium text-zinc-400">
+                    工作表 ({topbarWorksheets.length})
+                  </DropdownMenuLabel>
+                  {topbarWorksheets.map((ws) => {
+                    const active = location.pathname === `/worksheets/${ws.id}`;
+                    return (
+                      <DropdownMenuItem
+                        key={ws.id}
+                        onSelect={() => navigate(`/worksheets/${ws.id}`)}
+                        className={cn(active && 'bg-black/[0.03] font-semibold text-zinc-950')}
+                      >
+                        <Table2 className="h-3.5 w-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
+                        <span className="flex-1 truncate">{ws.name}</span>
+                        {active && <Check className="h-3.5 w-3.5 shrink-0 text-zinc-900" />}
+                      </DropdownMenuItem>
+                    );
+                  })}
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
 
           {/* 右侧固定操作区：页面扩展操作（在线状态 / 修改记录等） + 用户头像下拉菜单 */}
           <div className="flex shrink-0 items-center gap-1.5">

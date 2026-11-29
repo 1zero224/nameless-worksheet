@@ -187,7 +187,7 @@ function CanvasWorkBannerOverlay({
   const [nameDraft, setNameDraft] = useState(work.name);
   const [savingName, setSavingName] = useState(false);
   const isComposingRef = useRef(false);
-  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const renameInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (!renaming) setNameDraft(work.name);
@@ -196,8 +196,12 @@ function CanvasWorkBannerOverlay({
   useEffect(() => {
     if (renaming) {
       requestAnimationFrame(() => {
-        renameInputRef.current?.focus();
-        renameInputRef.current?.select();
+        const el = renameInputRef.current;
+        if (!el) return;
+        el.focus();
+        el.select();
+        el.style.height = 'auto';
+        el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
       });
     }
   }, [renaming]);
@@ -235,7 +239,10 @@ function CanvasWorkBannerOverlay({
       data-testid={`work-banner-${work.id}`}
       data-work-banner={work.id}
       style={{ top, height }}
-      className="pointer-events-auto absolute inset-x-0 z-10 flex items-center justify-start gap-2 overflow-hidden border-y border-indigo-200/70 bg-[#F4F6FF] px-2.5"
+      className={cn(
+        'pointer-events-auto absolute inset-x-0 flex items-center justify-start gap-2 border-y border-indigo-200/70 bg-[#F4F6FF] px-2.5',
+        renaming ? 'z-30 overflow-visible' : 'z-10 overflow-hidden',
+      )}
     >
       <div className="flex min-w-0 shrink items-center gap-1.5">
         <span aria-hidden="true" className="h-4 w-[3px] shrink-0 bg-indigo-500" />
@@ -255,35 +262,42 @@ function CanvasWorkBannerOverlay({
         </button>
 
         {renaming ? (
-          <input
-            ref={renameInputRef}
-            value={nameDraft}
-            disabled={savingName}
-            onChange={(e) => setNameDraft(e.target.value)}
-            onCompositionStart={() => {
-              isComposingRef.current = true;
-            }}
-            onCompositionEnd={() => {
-              isComposingRef.current = false;
-            }}
-            onBlur={() => {
-              if (!isComposingRef.current) void commitRename();
-            }}
-            onKeyDown={(e) => {
-              if (isComposingRef.current || e.nativeEvent.isComposing) return;
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void commitRename();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                setNameDraft(work.name);
-                setRenaming(false);
-              }
-            }}
-            aria-label={`重命名作品 ${work.name}`}
-            maxLength={80}
-            className="h-6 min-w-[140px] max-w-xs rounded-[2px] border border-indigo-500 bg-white px-1.5 text-[13px] font-semibold text-zinc-950 outline-none"
-          />
+          <div className="relative z-40 self-start pt-[5px]">
+            <textarea
+              ref={renameInputRef}
+              rows={2}
+              value={nameDraft}
+              disabled={savingName}
+              onChange={(e) => {
+                setNameDraft(e.target.value);
+                e.target.style.height = 'auto';
+                e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
+              }}
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                isComposingRef.current = false;
+              }}
+              onBlur={() => {
+                if (!isComposingRef.current) void commitRename();
+              }}
+              onKeyDown={(e) => {
+                if (isComposingRef.current || e.nativeEvent.isComposing) return;
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void commitRename();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setNameDraft(work.name);
+                  setRenaming(false);
+                }
+              }}
+              aria-label={`重命名作品 ${work.name}`}
+              maxLength={80}
+              className="min-h-[30px] w-[min(480px,55vw)] resize-none rounded-[2px] border border-indigo-500 bg-white px-2 py-1 text-[13px] font-semibold leading-snug text-zinc-950 shadow-md outline-none"
+            />
+          </div>
         ) : (
           <button
             type="button"

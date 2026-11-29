@@ -23,14 +23,7 @@ import {
   type WorkUpdatedPayload,
 } from '@nw/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  ArrowUpDown,
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
-  History,
-  RotateCcw,
-} from 'lucide-react';
+import { ArrowUpDown, ChevronDown, ChevronRight, History, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { ApiError, apiFetch } from '@/api/client.js';
@@ -50,6 +43,7 @@ import {
   type CellChangeLogScope,
   ChangeLogDrawer,
 } from '@/components/worksheet/ChangeLogDrawer.js';
+import { CollapsedTasksTable } from '@/components/worksheet/CollapsedTasksTable.js';
 import { ColumnManagerModal } from '@/components/worksheet/ColumnManagerModal.js';
 import { FieldVisibilityPopover } from '@/components/worksheet/FieldVisibilityPopover.js';
 import {
@@ -762,10 +756,16 @@ export function WorksheetDetailPage({
     }
 
     const kw = keyword.trim().toLowerCase();
-    // 服务端返回的“0 未发布任务但有共用资源”的作品同样渲染为持久作品横幅
+    const workIdsWithAnyTask = new Set<string>();
+    for (const t of data?.tasks ?? EMPTY_TASKS) {
+      if (t.workId) workIdsWithAnyTask.add(t.workId);
+    }
+    // 服务端返回的“0 任务但有共用资源”的作品同样渲染为持久作品横幅；
+    // 若该作品已有任务但全部在「已发布 / 已搁置」折叠区或被当前筛选排除，则不在未发布区渲染空横幅（避免误导为“待添加分段”）
     for (const w of data?.works ?? []) {
       if (emittedWorkIds.has(w.id)) continue;
       if ((data?.artifactSummary?.workArtifactCounts[w.id] ?? 0) <= 0) continue;
+      if (workIdsWithAnyTask.has(w.id) && workFilter !== w.id) continue;
       if (workFilter && workFilter !== w.id) continue;
       if (kw && !w.name.toLowerCase().includes(kw)) continue;
       emittedWorkIds.add(w.id);
@@ -796,6 +796,7 @@ export function WorksheetDetailPage({
     activeTasks,
     workMap,
     worksheetId,
+    data?.tasks,
     data?.works,
     data?.artifactSummary,
     pendingWorks,
@@ -1421,75 +1422,20 @@ export function WorksheetDetailPage({
                 </button>
 
                 {publishedExpanded && (
-                  <div className="max-h-[30vh] divide-y divide-black/[0.05] overflow-y-auto border-t border-black/[0.06] bg-white">
-                    {publishedTasks.map((task) => {
-                      const w = task.workId ? workMap.get(task.workId) : null;
-                      return (
-                        <div
-                          key={task.id}
-                          className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs hover:bg-black/[0.02]"
-                        >
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            {w && (
-                              <span className="shrink-0 text-[11px] font-medium text-zinc-400">
-                                {w.name} /
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setDetailTaskId(task.id)}
-                              className="truncate font-medium text-zinc-900 hover:text-blue-600 cursor-pointer"
-                            >
-                              {task.title}
-                            </button>
-                            {task.publishedAt && (
-                              <span className="shrink-0 text-[11px] text-zinc-400 tabular-nums">
-                                {task.publishedAt}
-                              </span>
-                            )}
-                            {task.publishUrl && /^https?:\/\//i.test(task.publishUrl) && (
-                              <a
-                                href={task.publishUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                aria-label="打开发布链接"
-                                className="shrink-0 text-blue-600 hover:underline"
-                              >
-                                <ExternalLink className="h-3 w-3" />
-                              </a>
-                            )}
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="h-6 px-2 text-[11px]"
-                              onClick={() =>
-                                void patchTask(
-                                  task.id,
-                                  { publishStatus: 'unpublished' },
-                                  undefined,
-                                  true,
-                                )
-                              }
-                            >
-                              改为未发布
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="h-6 px-2 text-[11px]"
-                              onClick={() => setDetailTaskId(task.id)}
-                            >
-                              详情
-                            </Button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                  <CollapsedTasksTable
+                    worksheet={data.worksheet}
+                    columns={data.columns}
+                    tasks={publishedTasks}
+                    workMap={workMap}
+                    userMap={userMap}
+                    artifactSummary={data.artifactSummary}
+                    maxHeightClass={activeTasks.length === 0 ? 'max-h-[65vh]' : 'max-h-[42vh]'}
+                    emptyText="暂无符合当前筛选条件的已发布任务"
+                    onUnpublish={(taskId) =>
+                      void patchTask(taskId, { publishStatus: 'unpublished' }, undefined, true)
+                    }
+                    onOpenDetail={(taskId) => setDetailTaskId(taskId)}
+                  />
                 )}
               </div>
             )}
@@ -1518,62 +1464,20 @@ export function WorksheetDetailPage({
                 </button>
 
                 {shelvedExpanded && (
-                  <div className="max-h-[30vh] divide-y divide-black/[0.05] overflow-y-auto border-t border-black/[0.06] bg-white">
-                    {shelvedTasks.map((task) => {
-                      const w = task.workId ? workMap.get(task.workId) : null;
-                      return (
-                        <div
-                          key={task.id}
-                          className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs hover:bg-black/[0.02]"
-                        >
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            {w && (
-                              <span className="shrink-0 text-[11px] font-medium text-zinc-400">
-                                {w.name} /
-                              </span>
-                            )}
-                            <span className="shrink-0 text-[11px] font-medium text-zinc-500">
-                              [已搁置]
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setDetailTaskId(task.id)}
-                              className="truncate font-medium text-zinc-700 hover:text-blue-600 cursor-pointer"
-                            >
-                              {task.title}
-                            </button>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="h-6 px-2 text-[11px]"
-                              onClick={() =>
-                                void patchTask(
-                                  task.id,
-                                  { publishStatus: 'unpublished' },
-                                  undefined,
-                                  true,
-                                )
-                              }
-                            >
-                              改为未发布
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="h-6 px-2 text-[11px]"
-                              onClick={() => setDetailTaskId(task.id)}
-                            >
-                              详情
-                            </Button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                  <CollapsedTasksTable
+                    worksheet={data.worksheet}
+                    columns={data.columns}
+                    tasks={shelvedTasks}
+                    workMap={workMap}
+                    userMap={userMap}
+                    artifactSummary={data.artifactSummary}
+                    maxHeightClass={activeTasks.length === 0 ? 'max-h-[65vh]' : 'max-h-[42vh]'}
+                    emptyText="暂无符合当前筛选条件的已搁置任务"
+                    onUnpublish={(taskId) =>
+                      void patchTask(taskId, { publishStatus: 'unpublished' }, undefined, true)
+                    }
+                    onOpenDetail={(taskId) => setDetailTaskId(taskId)}
+                  />
                 )}
               </div>
             )}

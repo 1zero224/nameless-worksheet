@@ -19,6 +19,7 @@ import {
 } from '@nw/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   ExternalLink,
@@ -150,16 +151,20 @@ export function TaskDetailDrawer({
   // 本地表单态同步
   const [title, setTitle] = useState('');
   const [workNameInput, setWorkNameInput] = useState('');
+  const [workMenuOpen, setWorkMenuOpen] = useState(false);
   const [divisionNote, setDivisionNote] = useState('');
   const [publishedAt, setPublishedAt] = useState('');
   const [publishUrl, setPublishUrl] = useState('');
   const [customDrafts, setCustomDrafts] = useState<Record<string, string>>({});
+  const titleRef = useRef<HTMLTextAreaElement | null>(null);
+  const workInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (!task || !wsData) return;
     setTitle(task.title);
     const w = task.workId ? wsData.works.find((x) => x.id === task.workId) : null;
     setWorkNameInput(w?.name ?? '');
+    setWorkMenuOpen(false);
     setDivisionNote(task.divisionNote);
     setPublishedAt(task.publishedAt ?? '');
     setPublishUrl(task.publishUrl ?? '');
@@ -171,6 +176,17 @@ export function TaskDetailDrawer({
     }
     setCustomDrafts(nextCustom);
   }, [task, wsData]);
+
+  useEffect(() => {
+    if (!open || !task) return;
+    requestAnimationFrame(() => {
+      for (const el of [titleRef.current, workInputRef.current]) {
+        if (!el) continue;
+        el.style.height = 'auto';
+        el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+      }
+    });
+  }, [open, task]);
 
   const invalidateAll = () => {
     if (worksheetId) {
@@ -340,46 +356,192 @@ export function TaskDetailDrawer({
           {!isFreeTable && (
             <div>
               <Label htmlFor="detail-title">标题</Label>
-              <Input
+              <textarea
+                ref={titleRef}
                 id="detail-title"
+                rows={1}
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
+                onChange={(e) => {
+                  setTitle(e.target.value);
+                  e.target.style.height = 'auto';
+                  e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
+                }}
                 onBlur={() => {
-                  if (title.trim() && title.trim() !== task.title) {
-                    patchTaskMutation.mutate({ title: title.trim() });
+                  const trimmed = title.replace(/\r?\n/g, ' ').trim();
+                  if (trimmed && trimmed !== task.title) {
+                    setTitle(trimmed);
+                    patchTaskMutation.mutate({ title: trimmed });
+                  } else if (!trimmed) {
+                    setTitle(task.title);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    e.currentTarget.blur();
                   }
                 }}
                 maxLength={200}
+                className="block min-h-[38px] w-full resize-none rounded-[3px] border border-black/[0.12] bg-white px-3 py-2 text-sm leading-snug text-zinc-950 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none focus:ring-1 focus:ring-zinc-900/20"
               />
             </div>
           )}
 
           {/* 所属作品 + 优先级 */}
-          <div className={cn('grid grid-cols-1 gap-3', !isFreeTable && 'sm:grid-cols-2')}>
-            <div>
+          <div className={cn('grid grid-cols-1 gap-3', !isFreeTable && 'sm:grid-cols-[1fr_140px]')}>
+            <div className="relative">
               <Label htmlFor="detail-work">{isFreeTable ? '所属分区 / 分组' : '所属作品'}</Label>
-              <Input
-                id="detail-work"
-                list="detail-works-datalist"
-                value={workNameInput}
-                onChange={(e) => setWorkNameInput(e.target.value)}
-                onBlur={() => {
-                  const trimmed = workNameInput.trim();
-                  const curWork = task.workId
-                    ? wsData.works.find((x) => x.id === task.workId)
-                    : null;
-                  if (trimmed !== (curWork?.name ?? '')) {
-                    patchTaskMutation.mutate({ workName: trimmed || null });
-                  }
-                }}
-                placeholder={isFreeTable ? '输入或选择分区名' : '输入或选择作品名'}
-                maxLength={80}
-              />
-              <datalist id="detail-works-datalist">
-                {wsData.works.map((w) => (
-                  <option key={w.id} value={w.name} />
-                ))}
-              </datalist>
+              <div className="relative">
+                <textarea
+                  ref={workInputRef}
+                  id="detail-work"
+                  rows={1}
+                  value={workNameInput}
+                  onFocus={() => setWorkMenuOpen(true)}
+                  onChange={(e) => {
+                    setWorkNameInput(e.target.value);
+                    if (!workMenuOpen) setWorkMenuOpen(true);
+                    e.target.style.height = 'auto';
+                    e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
+                  }}
+                  onBlur={() => {
+                    setWorkMenuOpen(false);
+                    const trimmed = workNameInput.replace(/\r?\n/g, ' ').trim();
+                    const curName = currentWork?.name ?? '';
+                    if (trimmed !== curName) {
+                      setWorkNameInput(trimmed);
+                      patchTaskMutation.mutate({ workName: trimmed || null });
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      setWorkMenuOpen(false);
+                      e.currentTarget.blur();
+                    } else if (e.key === 'Escape' && workMenuOpen) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setWorkMenuOpen(false);
+                    }
+                  }}
+                  placeholder={isFreeTable ? '输入或选择分区名' : '输入或选择作品名'}
+                  maxLength={80}
+                  className="block min-h-[38px] w-full resize-none rounded-[3px] border border-black/[0.12] bg-white py-2 pl-3 pr-8 text-sm leading-snug text-zinc-950 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none focus:ring-1 focus:ring-zinc-900/20"
+                />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label="展开所属作品列表"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    if (workMenuOpen) {
+                      setWorkMenuOpen(false);
+                    } else {
+                      workInputRef.current?.focus();
+                      setWorkMenuOpen(true);
+                    }
+                  }}
+                  className="absolute right-1.5 top-2 flex h-6 w-6 items-center justify-center rounded-[2px] text-zinc-400 hover:bg-black/[0.04] hover:text-zinc-700 cursor-pointer"
+                >
+                  <ChevronDown
+                    className={cn('h-3.5 w-3.5 transition-transform', workMenuOpen && 'rotate-180')}
+                  />
+                </button>
+              </div>
+
+              {workMenuOpen &&
+                (() => {
+                  const query = workNameInput.replace(/\r?\n/g, ' ').trim();
+                  const curName = currentWork?.name ?? '';
+                  const isFiltering = query !== '' && query !== curName;
+                  const filteredWorks = isFiltering
+                    ? wsData.works.filter((w) => w.name.toLowerCase().includes(query.toLowerCase()))
+                    : wsData.works;
+                  const exactMatch = wsData.works.some(
+                    (w) => w.name.toLowerCase() === query.toLowerCase(),
+                  );
+                  const commitWorkSelection = (nextName: string) => {
+                    setWorkNameInput(nextName);
+                    setWorkMenuOpen(false);
+                    if (nextName !== curName) {
+                      patchTaskMutation.mutate({ workName: nextName || null });
+                    }
+                  };
+                  return (
+                    <div
+                      role="listbox"
+                      data-testid="detail-work-dropdown"
+                      className="absolute left-0 right-0 top-full z-40 mt-1 max-h-60 overflow-y-auto rounded-[4px] border border-black/[0.1] bg-white p-1 shadow-[0_10px_28px_-8px_rgba(0,0,0,0.22)]"
+                    >
+                      {curName !== '' && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            commitWorkSelection('');
+                          }}
+                          className="flex w-full items-center gap-2 rounded-[3px] px-2.5 py-1.5 text-left text-xs text-zinc-500 transition-colors hover:bg-black/[0.04] hover:text-zinc-900 cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            {isFreeTable ? '不归属任何分区（清空）' : '不归属任何作品（清空）'}
+                          </span>
+                        </button>
+                      )}
+                      {isFiltering && !exactMatch && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            commitWorkSelection(query);
+                          }}
+                          className="flex w-full items-start gap-2 rounded-[3px] px-2.5 py-1.5 text-left text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-50 cursor-pointer"
+                        >
+                          <Plus className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span className="whitespace-normal break-words">
+                            {isFreeTable ? `新建分区「${query}」` : `新建作品「${query}」`}
+                          </span>
+                        </button>
+                      )}
+                      {filteredWorks.length === 0 && !isFiltering ? (
+                        <div className="px-2.5 py-2 text-xs text-zinc-400">
+                          {isFreeTable ? '暂无分区，可直接输入新建' : '暂无作品，可直接输入新建'}
+                        </div>
+                      ) : (
+                        filteredWorks.map((w) => {
+                          const isSelected = w.id === task.workId;
+                          return (
+                            <button
+                              key={w.id}
+                              type="button"
+                              role="option"
+                              aria-selected={isSelected}
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                commitWorkSelection(w.name);
+                              }}
+                              className={cn(
+                                'flex w-full items-start justify-between gap-2 rounded-[3px] px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer',
+                                isSelected
+                                  ? 'bg-indigo-50/80 font-medium text-indigo-900'
+                                  : 'text-zinc-800 hover:bg-black/[0.04]',
+                              )}
+                            >
+                              <span className="whitespace-normal break-words leading-snug">
+                                {w.name}
+                              </span>
+                              {isSelected && (
+                                <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                              )}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  );
+                })()}
             </div>
             {!isFreeTable && (
               <div>
