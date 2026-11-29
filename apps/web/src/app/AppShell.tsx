@@ -19,6 +19,8 @@ import {
   Activity,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   FileText,
   FolderKanban,
   HardDrive,
@@ -33,7 +35,15 @@ import {
   Users,
 } from 'lucide-react';
 import { LayoutGroup, motion } from 'motion/react';
-import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { apiFetch } from '@/api/client.js';
@@ -212,20 +222,7 @@ export function AppShell() {
   const [deletingWs, setDeletingWs] = useState<WorksheetSummary | null>(null);
   const [rightSlotEl, setRightSlotEl] = useState<HTMLDivElement | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    const el = navRef.current;
-    if (!el) return;
-    const handleWheel = (e: WheelEvent) => {
-      if (el.scrollWidth <= el.clientWidth) return;
-      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || e.deltaY === 0) return;
-      e.preventDefault();
-      const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-      el.scrollLeft += delta;
-    };
-    el.addEventListener('wheel', handleWheel, { passive: false });
-    return () => el.removeEventListener('wheel', handleWheel);
-  }, []);
+  const [tabScroll, setTabScroll] = useState({ left: false, right: false });
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -236,6 +233,59 @@ export function AppShell() {
     queryFn: () => apiFetch<WorksheetSummary[]>('/api/worksheets'),
     enabled: Boolean(me),
   });
+
+  const hasMe = Boolean(me);
+  const topbarTabsSignature = worksheets
+    .filter((w) => w.placement !== 'docs')
+    .map((w) => `${w.id}:${w.name}`)
+    .join('|');
+
+  const updateTabScroll = useCallback(() => {
+    const el = navRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setTabScroll((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  const scrollTabsBy = useCallback((direction: -1 | 1) => {
+    const el = navRef.current;
+    if (!el) return;
+    const step = Math.max(180, Math.round(el.clientWidth * 0.6));
+    el.scrollBy({ left: direction * step, behavior: 'smooth' });
+  }, []);
+
+  useEffect(() => {
+    if (!hasMe) return;
+    const el = navRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || e.deltaY === 0) return;
+      e.preventDefault();
+      const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      el.scrollLeft += delta;
+    };
+    const handleScroll = () => updateTabScroll();
+    const ro = new ResizeObserver(() => updateTabScroll());
+    ro.observe(el);
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    el.addEventListener('scroll', handleScroll, { passive: true });
+    updateTabScroll();
+    return () => {
+      ro.disconnect();
+      el.removeEventListener('wheel', handleWheel);
+      el.removeEventListener('scroll', handleScroll);
+    };
+  }, [hasMe, updateTabScroll]);
+
+  // 工作表增删改名后同步边缘渐隐与翻页箭头状态
+  useEffect(() => {
+    if (!hasMe) return;
+    void topbarTabsSignature;
+    const rafId = requestAnimationFrame(() => updateTabScroll());
+    return () => cancelAnimationFrame(rafId);
+  }, [hasMe, topbarTabsSignature, updateTabScroll]);
 
   const reorderWsMutation = useMutation({
     mutationFn: (orderedIds: string[]) =>
@@ -335,107 +385,155 @@ export function AppShell() {
 
           {/* 左侧主区：任务看板 + 多工作表标签页（共享 layoutId 底部指示条）+ 新建表 + 展开全部标签 */}
           <LayoutGroup id="topbar-tabs">
-            <nav
-              ref={navRef}
-              aria-label="主导航"
-              data-testid="top-nav-tabs"
-              className="tabs-hover-scrollbar flex h-11 min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overflow-y-hidden"
-            >
-              <NavLink
-                to="/"
-                end
-                className={cn(
-                  'relative flex h-full shrink-0 items-center gap-1.5 px-2.5 text-sm transition-colors duration-150 select-none',
-                  isBoardActive
-                    ? 'font-semibold text-zinc-950'
-                    : 'text-zinc-500 hover:text-zinc-950',
-                )}
+            <div className="group/tabs relative flex h-full min-w-0 flex-1 items-center">
+              <nav
+                ref={navRef}
+                aria-label="主导航"
+                data-testid="top-nav-tabs"
+                className="no-scrollbar flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overflow-y-hidden"
               >
-                {isBoardActive && (
-                  <motion.span
-                    layoutId="topbar-active-tab-pill"
-                    transition={TAB_SPRING}
-                    aria-hidden="true"
-                    className="pointer-events-none absolute right-2 bottom-0 left-2 h-[2px] bg-zinc-900"
-                  />
-                )}
-                <Kanban
+                <NavLink
+                  to="/"
+                  end
                   className={cn(
-                    'relative z-10 h-3.5 w-3.5 shrink-0 transition-colors duration-150',
-                    isBoardActive ? 'text-zinc-900' : 'text-zinc-400',
+                    'relative flex h-full shrink-0 items-center gap-1.5 px-2.5 text-sm transition-colors duration-150 select-none',
+                    isBoardActive
+                      ? 'font-semibold text-zinc-950'
+                      : 'text-zinc-500 hover:text-zinc-950',
                   )}
-                  strokeWidth={1.75}
-                />
-                <span className="relative z-10">任务看板</span>
-              </NavLink>
-
-              <NavLink
-                to="/docs"
-                data-testid="topbar-docs-tab"
-                className={cn(
-                  'relative flex h-full shrink-0 items-center gap-1.5 px-2.5 text-sm transition-colors duration-150 select-none',
-                  isDocsActive
-                    ? 'font-semibold text-zinc-950'
-                    : 'text-zinc-500 hover:text-zinc-950',
-                )}
-              >
-                {isDocsActive && (
-                  <motion.span
-                    layoutId="topbar-active-tab-pill"
-                    transition={TAB_SPRING}
-                    aria-hidden="true"
-                    className="pointer-events-none absolute right-2 bottom-0 left-2 h-[2px] bg-zinc-900"
-                  />
-                )}
-                <FileText
-                  className={cn(
-                    'relative z-10 h-3.5 w-3.5 shrink-0 transition-colors duration-150',
-                    isDocsActive ? 'text-zinc-900' : 'text-zinc-400',
-                  )}
-                  strokeWidth={1.75}
-                />
-                <span className="relative z-10">通用文档</span>
-              </NavLink>
-
-              <span className="mx-1 h-4 w-px shrink-0 bg-black/[0.08]" />
-
-              <div
-                className="flex h-full shrink-0 items-center gap-0.5"
-                data-testid="topbar-worksheets"
-              >
-                <DndContext
-                  sensors={sensors}
-                  collisionDetection={closestCenter}
-                  onDragEnd={handleTabsDragEnd}
                 >
-                  <SortableContext
-                    items={topbarWorksheets.map((w) => w.id)}
-                    strategy={horizontalListSortingStrategy}
+                  {isBoardActive && (
+                    <motion.span
+                      layoutId="topbar-active-tab-pill"
+                      transition={TAB_SPRING}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute right-2 bottom-0 left-2 h-[2px] bg-zinc-900"
+                    />
+                  )}
+                  <Kanban
+                    className={cn(
+                      'relative z-10 h-3.5 w-3.5 shrink-0 transition-colors duration-150',
+                      isBoardActive ? 'text-zinc-900' : 'text-zinc-400',
+                    )}
+                    strokeWidth={1.75}
+                  />
+                  <span className="relative z-10">任务看板</span>
+                </NavLink>
+
+                <NavLink
+                  to="/docs"
+                  data-testid="topbar-docs-tab"
+                  className={cn(
+                    'relative flex h-full shrink-0 items-center gap-1.5 px-2.5 text-sm transition-colors duration-150 select-none',
+                    isDocsActive
+                      ? 'font-semibold text-zinc-950'
+                      : 'text-zinc-500 hover:text-zinc-950',
+                  )}
+                >
+                  {isDocsActive && (
+                    <motion.span
+                      layoutId="topbar-active-tab-pill"
+                      transition={TAB_SPRING}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute right-2 bottom-0 left-2 h-[2px] bg-zinc-900"
+                    />
+                  )}
+                  <FileText
+                    className={cn(
+                      'relative z-10 h-3.5 w-3.5 shrink-0 transition-colors duration-150',
+                      isDocsActive ? 'text-zinc-900' : 'text-zinc-400',
+                    )}
+                    strokeWidth={1.75}
+                  />
+                  <span className="relative z-10">通用文档</span>
+                </NavLink>
+
+                <span className="mx-1 h-4 w-px shrink-0 bg-black/[0.08]" />
+
+                <div
+                  className="flex h-full shrink-0 items-center gap-0.5"
+                  data-testid="topbar-worksheets"
+                >
+                  <DndContext
+                    sensors={sensors}
+                    collisionDetection={closestCenter}
+                    onDragEnd={handleTabsDragEnd}
                   >
-                    {topbarWorksheets.map((ws) => (
-                      <SortableTopWorksheetTab
-                        key={ws.id}
-                        ws={ws}
-                        isActive={location.pathname === `/worksheets/${ws.id}`}
-                        onEdit={(target) => setEditingWs(target)}
-                        onDelete={(target) => setDeletingWs(target)}
-                      />
-                    ))}
-                  </SortableContext>
-                </DndContext>
+                    <SortableContext
+                      items={topbarWorksheets.map((w) => w.id)}
+                      strategy={horizontalListSortingStrategy}
+                    >
+                      {topbarWorksheets.map((ws) => (
+                        <SortableTopWorksheetTab
+                          key={ws.id}
+                          ws={ws}
+                          isActive={location.pathname === `/worksheets/${ws.id}`}
+                          onEdit={(target) => setEditingWs(target)}
+                          onDelete={(target) => setDeletingWs(target)}
+                        />
+                      ))}
+                    </SortableContext>
+                  </DndContext>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setCreateOpen(true)}
+                  title="新建工作表"
+                  aria-label="快速建表"
+                  data-testid="topbar-create-worksheet"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[2px] text-zinc-400 transition-all duration-150 hover:bg-black/[0.04] hover:text-zinc-950 active:scale-95 cursor-pointer"
+                >
+                  <Plus className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </nav>
+
+              {/* 左侧边缘淡出遮罩 + 悬浮向左翻页箭头（零布局位移） */}
+              <div
+                className={cn(
+                  'pointer-events-none absolute inset-y-0 left-0 z-30 flex items-center bg-gradient-to-r from-white from-55% via-white/90 to-transparent pr-5 pl-0.5 transition-opacity duration-150',
+                  tabScroll.left ? 'opacity-100' : 'opacity-0',
+                )}
+              >
+                <button
+                  type="button"
+                  tabIndex={tabScroll.left ? 0 : -1}
+                  aria-label="向左滚动标签"
+                  title="向左滚动"
+                  data-testid="topbar-tabs-scroll-left"
+                  onClick={() => scrollTabsBy(-1)}
+                  className={cn(
+                    'flex h-6 w-6 items-center justify-center rounded-[2px] text-zinc-400 opacity-75 transition-all duration-150 group-hover/tabs:opacity-100 hover:bg-black/[0.05] hover:text-zinc-950 active:scale-95 cursor-pointer',
+                    tabScroll.left ? 'pointer-events-auto' : 'pointer-events-none',
+                  )}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" strokeWidth={1.9} />
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setCreateOpen(true)}
-                title="新建工作表"
-                aria-label="快速建表"
-                data-testid="topbar-create-worksheet"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[2px] text-zinc-400 transition-all duration-150 hover:bg-black/[0.04] hover:text-zinc-950 active:scale-95 cursor-pointer"
+              {/* 右侧边缘淡出遮罩 + 悬浮向右翻页箭头（零布局位移） */}
+              <div
+                className={cn(
+                  'pointer-events-none absolute inset-y-0 right-0 z-30 flex items-center bg-gradient-to-l from-white from-55% via-white/90 to-transparent pl-5 pr-0.5 transition-opacity duration-150',
+                  tabScroll.right ? 'opacity-100' : 'opacity-0',
+                )}
               >
-                <Plus className="h-4 w-4" strokeWidth={1.75} />
-              </button>
-            </nav>
+                <button
+                  type="button"
+                  tabIndex={tabScroll.right ? 0 : -1}
+                  aria-label="向右滚动标签"
+                  title="向右滚动"
+                  data-testid="topbar-tabs-scroll-right"
+                  onClick={() => scrollTabsBy(1)}
+                  className={cn(
+                    'flex h-6 w-6 items-center justify-center rounded-[2px] text-zinc-400 opacity-75 transition-all duration-150 group-hover/tabs:opacity-100 hover:bg-black/[0.05] hover:text-zinc-950 active:scale-95 cursor-pointer',
+                    tabScroll.right ? 'pointer-events-auto' : 'pointer-events-none',
+                  )}
+                >
+                  <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.9} />
+                </button>
+              </div>
+            </div>
           </LayoutGroup>
 
           <DropdownMenu>
