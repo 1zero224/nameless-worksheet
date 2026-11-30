@@ -245,6 +245,7 @@ export const CHANGE_LOG_ACTIONS = [
   'column.updated',
   'column.deleted',
   'board_column.updated',
+  'work.updated',
   'work.ungrouped',
   'artifact.created',
   'artifact.updated',
@@ -410,9 +411,21 @@ export const updateWorksheetBodySchema = z.object({
 export const createWorkBodySchema = z.object({
   name: workNameSchema,
 });
-export const updateWorkBodySchema = z.object({
-  name: workNameSchema,
-});
+export const updateWorkBodySchema = z
+  .object({
+    name: workNameSchema.optional(),
+    publishStatus: publishStatusSchema.optional(),
+    publishedAt: nullableDateSchema.optional(),
+    publishUrl: nullableHttpUrlSchema.optional(),
+  })
+  .refine(
+    (v) =>
+      v.name !== undefined ||
+      v.publishStatus !== undefined ||
+      v.publishedAt !== undefined ||
+      v.publishUrl !== undefined,
+    { error: '至少提供一个要修改的字段' },
+  );
 
 export const createColumnBodySchema = z.object({
   name: columnNameSchema,
@@ -542,8 +555,41 @@ export interface Work {
   id: string;
   worksheetId: string;
   name: string;
+  publishStatus: PublishStatus;
+  publishedAt: string | null;
+  publishUrl: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export function getEffectivePublishInfo(
+  task: {
+    publishStatus: PublishStatus;
+    publishedAt?: string | null;
+    publishUrl?: string | null;
+  },
+  work?: {
+    publishStatus: PublishStatus;
+    publishedAt?: string | null;
+    publishUrl?: string | null;
+  } | null,
+): {
+  publishStatus: PublishStatus;
+  publishedAt: string | null;
+  publishUrl: string | null;
+} {
+  if (work) {
+    return {
+      publishStatus: work.publishStatus,
+      publishedAt: work.publishedAt ?? null,
+      publishUrl: work.publishUrl ?? null,
+    };
+  }
+  return {
+    publishStatus: task.publishStatus,
+    publishedAt: task.publishedAt ?? null,
+    publishUrl: task.publishUrl ?? null,
+  };
 }
 
 export interface StageCell {

@@ -194,7 +194,7 @@
           "title": "前篇访谈",
           "divisionNote": "原表 J 列标黄待核对",
           "publishStatus": "unpublished",
-          "publishedAt": "2025-10-03",
+          "publishedAt": null,
           "publishUrl": null,
           "customValues": { "杂志期刊": "剧场版总集篇场刊·前篇" },
           "stageCells": [
@@ -296,7 +296,7 @@
           "title": "示例广播剧二",
           "divisionNote": "",
           "publishStatus": "published",
-          "publishedAt": null,
+          "publishedAt": "2025-06-22",
           "publishUrl": null,
           "customValues": { "时长": "12:00" },
           "stageCells": [

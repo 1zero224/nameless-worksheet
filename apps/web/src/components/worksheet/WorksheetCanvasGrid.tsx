@@ -3,6 +3,7 @@ import {
   type Assignee,
   type BoardColumn,
   type ColumnConfig,
+  getEffectivePublishInfo,
   getEffectiveStageCell,
   PRIORITIES,
   PRIORITY_LABELS,
@@ -27,6 +28,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
   FolderPlus,
   History,
   ListPlus,
@@ -57,6 +59,7 @@ import {
   AnchoredArtifactQuickPopover,
   type QuickCreateRequest,
 } from '@/components/artifact/ArtifactQuickPopover.js';
+import { isSafeExternalUrl } from '@/components/artifact/utils.js';
 import {
   AttachFileToVersionModal,
   CreateVersionModal,
@@ -149,6 +152,20 @@ function isTaskAllStagesDone(task: TaskDetail, stageCols: ColumnConfig[]): boole
   return applicable.length > 0 && applicable.every((cell) => cell.status === 'done');
 }
 
+let cachedMeasureCtx: CanvasRenderingContext2D | null = null;
+function isTextOverflowingCell(text: string, cellWidth: number): boolean {
+  if (!text || text.length < 6) return false;
+  if (typeof document === 'undefined') return false;
+  if (!cachedMeasureCtx) {
+    const c = document.createElement('canvas');
+    cachedMeasureCtx = c.getContext('2d');
+  }
+  if (!cachedMeasureCtx) return text.length * 13 > cellWidth - 16;
+  cachedMeasureCtx.font =
+    '400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+  return cachedMeasureCtx.measureText(text).width > cellWidth - 18;
+}
+
 // ---- Canvas Work Group Banner Overlay Item ----
 
 function CanvasWorkBannerOverlay({
@@ -161,10 +178,12 @@ function CanvasWorkBannerOverlay({
   taskCount,
   doneCount,
   hasStages,
+  isFreeTable,
   collapsed,
   isEmptyPending,
   onToggleCollapse,
   onRename,
+  onPatchPublish,
   onAddSegment,
   onUngroup,
 }: {
@@ -177,22 +196,60 @@ function CanvasWorkBannerOverlay({
   taskCount: number;
   doneCount: number;
   hasStages: boolean;
+  isFreeTable: boolean;
   collapsed: boolean;
   isEmptyPending: boolean;
   onToggleCollapse: () => void;
   onRename: (newName: string) => Promise<void>;
+  onPatchPublish: (patch: {
+    publishStatus: PublishStatus;
+    publishedAt: string | null;
+    publishUrl: string | null;
+  }) => Promise<void>;
   onAddSegment: () => void;
   onUngroup: () => void;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState(work.name);
   const [savingName, setSavingName] = useState(false);
+  const [pubOpen, setPubOpen] = useState(false);
+  const [pubStatus, setPubStatus] = useState<PublishStatus>(work.publishStatus);
+  const [pubDate, setPubDate] = useState(work.publishedAt ?? '');
+  const [pubUrl, setPubUrl] = useState(work.publishUrl ?? '');
+  const [pubErr, setPubErr] = useState<string | null>(null);
+  const [savingPub, setSavingPub] = useState(false);
   const isComposingRef = useRef(false);
   const renameInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (!renaming) setNameDraft(work.name);
   }, [work.name, renaming]);
+
+  useEffect(() => {
+    if (pubOpen) {
+      setPubStatus(work.publishStatus);
+      setPubDate(work.publishedAt ?? '');
+      setPubUrl(work.publishUrl ?? '');
+      setPubErr(null);
+    }
+  }, [pubOpen, work.publishStatus, work.publishedAt, work.publishUrl]);
+
+  const handleSavePublish = async () => {
+    setSavingPub(true);
+    setPubErr(null);
+    try {
+      await onPatchPublish({
+        publishStatus: pubStatus,
+        publishedAt: pubDate.trim() || null,
+        publishUrl: pubUrl.trim() || null,
+      });
+      setPubOpen(false);
+    } catch (e) {
+      setPubErr(e instanceof ApiError ? e.message : '保存失败');
+    } finally {
+      setSavingPub(false);
+    }
+  };
 
   useEffect(() => {
     if (renaming) {
@@ -304,7 +361,7 @@ function CanvasWorkBannerOverlay({
             type="button"
             onDoubleClick={() => setRenaming(true)}
             title={`${work.name}（双击重命名）`}
-            className="min-w-0 max-w-[240px] truncate text-left text-[13px] font-semibold text-indigo-950 hover:text-indigo-700 cursor-text"
+            className="min-w-0 truncate text-left text-[13px] font-semibold text-indigo-950 hover:text-indigo-700 cursor-text"
           >
             {work.name}
           </button>
@@ -330,6 +387,137 @@ function CanvasWorkBannerOverlay({
       </div>
 
       <div className="flex shrink-0 items-center gap-1">
+        {!isFreeTable && (
+          <div className="flex items-center gap-1">
+            <Popover open={pubOpen} onOpenChange={setPubOpen}>
+              <PopoverAnchor asChild>
+                <button
+                  type="button"
+                  data-testid={`work-publish-btn-${work.id}`}
+                  onClick={() => setPubOpen((v) => !v)}
+                  title="设置作品发布状态"
+                  className={cn(
+                    'inline-flex h-6 items-center gap-1.5 rounded-[2px] px-1.5 text-[11px] font-medium transition-colors cursor-pointer',
+                    work.publishStatus === 'published'
+                      ? 'bg-emerald-100/80 text-emerald-800 hover:bg-emerald-200/70'
+                      : work.publishStatus === 'shelved'
+                        ? 'bg-zinc-200/80 text-zinc-700 hover:bg-zinc-300/70'
+                        : 'text-indigo-700/75 hover:bg-indigo-950/[0.06] hover:text-indigo-950',
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'h-1.5 w-1.5 shrink-0 rounded-full',
+                      work.publishStatus === 'published'
+                        ? 'bg-emerald-500'
+                        : work.publishStatus === 'shelved'
+                          ? 'bg-zinc-500'
+                          : 'bg-indigo-300',
+                    )}
+                  />
+                  <span className="tabular-nums">
+                    {work.publishStatus === 'published' && work.publishedAt
+                      ? `${PUBLISH_STATUS_LABELS.published} · ${work.publishedAt}`
+                      : PUBLISH_STATUS_LABELS[work.publishStatus]}
+                  </span>
+                </button>
+              </PopoverAnchor>
+              <PopoverContent
+                align="start"
+                className="w-72 space-y-3"
+                data-testid="work-publish-popover"
+              >
+                <div className="truncate text-xs font-semibold text-zinc-900" title={work.name}>
+                  作品发布信息 · {work.name}
+                </div>
+                {pubErr && (
+                  <div className="rounded bg-red-50 px-2 py-1 text-xs text-red-700">{pubErr}</div>
+                )}
+                <div className="flex gap-1.5">
+                  {PUBLISH_STATUSES.map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={() => setPubStatus(s)}
+                      className={cn(
+                        'flex-1 rounded-[3px] border py-1.5 text-xs font-medium cursor-pointer',
+                        pubStatus === s
+                          ? 'border-zinc-900 bg-zinc-900 text-white'
+                          : 'border-black/[0.1] bg-white text-zinc-700 hover:bg-black/[0.04]',
+                      )}
+                    >
+                      {PUBLISH_STATUS_LABELS[s]}
+                    </button>
+                  ))}
+                </div>
+                <div>
+                  <label
+                    htmlFor={`work-pub-date-${work.id}`}
+                    className="mb-1 block text-xs text-zinc-500"
+                  >
+                    发布日期
+                  </label>
+                  <Input
+                    id={`work-pub-date-${work.id}`}
+                    type="date"
+                    value={pubDate}
+                    onChange={(e) => setPubDate(e.target.value)}
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor={`work-pub-url-${work.id}`}
+                    className="mb-1 block text-xs text-zinc-500"
+                  >
+                    发布链接
+                  </label>
+                  <Input
+                    id={`work-pub-url-${work.id}`}
+                    type="url"
+                    value={pubUrl}
+                    onChange={(e) => setPubUrl(e.target.value)}
+                    placeholder="https://..."
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div className="flex justify-end gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setPubOpen(false)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={savingPub}
+                    onClick={() => void handleSavePublish()}
+                  >
+                    {savingPub ? '保存中…' : '保存'}
+                  </Button>
+                </div>
+              </PopoverContent>
+            </Popover>
+            {work.publishStatus === 'published' &&
+              work.publishUrl &&
+              isSafeExternalUrl(work.publishUrl) && (
+                <a
+                  href={work.publishUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="打开作品发布链接"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-[2px] text-emerald-700 hover:bg-emerald-100/80"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+            <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-indigo-200/80" />
+          </div>
+        )}
+
         <WorkAttachmentSlots
           worksheetId={worksheetId}
           worksheetName={worksheetName}
@@ -933,12 +1121,20 @@ function AnchoredStagePopover({
 
 function AnchoredPublishPopover({
   anchorRect,
-  task,
+  targetId,
+  titleLabel = '发布信息',
+  initialStatus,
+  initialDate,
+  initialUrl,
   onSave,
   onClose,
 }: {
   anchorRect: IRectangle;
-  task: TaskDetail;
+  targetId: string;
+  titleLabel?: string;
+  initialStatus: PublishStatus;
+  initialDate: string | null;
+  initialUrl: string | null;
   onSave: (patch: {
     publishStatus: PublishStatus;
     publishedAt: string | null;
@@ -946,9 +1142,9 @@ function AnchoredPublishPopover({
   }) => Promise<void>;
   onClose: () => void;
 }) {
-  const [status, setStatus] = useState<PublishStatus>(task.publishStatus);
-  const [date, setDate] = useState(task.publishedAt ?? '');
-  const [url, setUrl] = useState(task.publishUrl ?? '');
+  const [status, setStatus] = useState<PublishStatus>(initialStatus);
+  const [date, setDate] = useState(initialDate ?? '');
+  const [url, setUrl] = useState(initialUrl ?? '');
   const [err, setErr] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -988,7 +1184,9 @@ function AnchoredPublishPopover({
         />
       </PopoverAnchor>
       <PopoverContent className="w-72 space-y-3" data-testid="publish-cell-popover">
-        <div className="text-xs font-semibold text-zinc-900">发布信息</div>
+        <div className="truncate text-xs font-semibold text-zinc-900" title={titleLabel}>
+          {titleLabel}
+        </div>
         {err && <div className="rounded bg-red-50 px-2 py-1 text-xs text-red-700">{err}</div>}
         <div className="flex gap-1.5">
           {PUBLISH_STATUSES.map((s) => (
@@ -1009,13 +1207,13 @@ function AnchoredPublishPopover({
         </div>
         <div>
           <label
-            htmlFor={`canvas-pub-date-${task.id}`}
+            htmlFor={`canvas-pub-date-${targetId}`}
             className="mb-1 block text-xs text-zinc-500"
           >
             发布日期
           </label>
           <Input
-            id={`canvas-pub-date-${task.id}`}
+            id={`canvas-pub-date-${targetId}`}
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
@@ -1023,11 +1221,14 @@ function AnchoredPublishPopover({
           />
         </div>
         <div>
-          <label htmlFor={`canvas-pub-url-${task.id}`} className="mb-1 block text-xs text-zinc-500">
+          <label
+            htmlFor={`canvas-pub-url-${targetId}`}
+            className="mb-1 block text-xs text-zinc-500"
+          >
             发布链接
           </label>
           <Input
-            id={`canvas-pub-url-${task.id}`}
+            id={`canvas-pub-url-${targetId}`}
             type="url"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
@@ -1218,6 +1419,14 @@ export interface WorksheetCanvasGridProps {
   isFilteredOrSorted: boolean;
   createTaskPending: boolean;
   createWorkPending: boolean;
+  totalPublishedCount?: number;
+  publishedCount?: number;
+  publishedExpanded?: boolean;
+  onTogglePublished?: () => void;
+  totalShelvedCount?: number;
+  shelvedCount?: number;
+  shelvedExpanded?: boolean;
+  onToggleShelved?: () => void;
   onSelectCell: (taskId: string, columnKey: string) => void;
   onSetEditingFocus: (taskId: string | null, columnKey: string | null, editing: boolean) => void;
   onPatchTask: (
@@ -1225,6 +1434,15 @@ export interface WorksheetCanvasGridProps {
     changes: Record<string, unknown>,
     baseValues?: Record<string, unknown>,
     force?: boolean,
+  ) => Promise<void>;
+  onPatchWork: (
+    workId: string,
+    body: {
+      name?: string;
+      publishStatus?: PublishStatus;
+      publishedAt?: string | null;
+      publishUrl?: string | null;
+    },
   ) => Promise<void>;
   onPatchStage: (
     taskId: string,
@@ -1286,9 +1504,18 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     isFilteredOrSorted,
     createTaskPending,
     createWorkPending,
+    totalPublishedCount = 0,
+    publishedCount = 0,
+    publishedExpanded = false,
+    onTogglePublished,
+    totalShelvedCount = 0,
+    shelvedCount = 0,
+    shelvedExpanded = false,
+    onToggleShelved,
     onSelectCell,
     onSetEditingFocus,
     onPatchTask,
+    onPatchWork,
     onPatchStage,
     onCreateTask,
     onCreateWork,
@@ -1370,6 +1597,15 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     x: number;
     y: number;
   } | null>(null);
+  const [hoveredCell, setHoveredCell] = useState<ICellItem | null>(null);
+
+  useEffect(() => {
+    const el = canvasHostRef.current;
+    if (!el) return;
+    const onLeave = () => setHoveredCell(null);
+    el.addEventListener('mouseleave', onLeave);
+    return () => el.removeEventListener('mouseleave', onLeave);
+  }, []);
 
   useEffect(() => {
     const onResize = () => {
@@ -1426,7 +1662,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
       defs.push({
         id: 'title',
         name: '标题 / 分段',
-        width: previewWidths.title ?? sys.title?.width ?? 220,
+        width: previewWidths.title ?? sys.title?.width ?? 320,
         isSystem: true,
         systemKey: 'title',
         kind: 'title',
@@ -1510,12 +1746,23 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     [columnDefs, isFreeTable],
   );
 
-  // 原生 LinearRowType.Group 分组点（无作品任务直接平铺，作品块上下自动插 14px 纯白呼吸间距）
+  const hasCollapsedToggleBar = !isFreeTable && (totalPublishedCount > 0 || totalShelvedCount > 0);
+
+  // 原生 LinearRowType.Group 分组点（表头正下方可插入已发布/已搁置折叠开关行，作品块上下自动插 14px 纯白呼吸间距）
   const groupPoints = useMemo<IGroupPoint[] | null>(() => {
     const hasWorkBlocks = displayBlocks.some((b) => b.kind === 'work');
-    if (!hasWorkBlocks) return null;
+    if (!hasWorkBlocks && !hasCollapsedToggleBar) return null;
 
     const pts: IGroupPoint[] = [];
+    if (hasCollapsedToggleBar) {
+      pts.push({
+        type: LinearRowType.Group,
+        id: '__collapsed_toggle_bar__',
+        depth: 0,
+        value: null,
+        isCollapsed: false,
+      });
+    }
     for (let idx = 0; idx < displayBlocks.length; idx++) {
       const block = displayBlocks[idx];
       if (!block) continue;
@@ -1557,7 +1804,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
       }
     }
     return pts;
-  }, [displayBlocks, collapsedWorkIds]);
+  }, [displayBlocks, collapsedWorkIds, hasCollapsedToggleBar]);
 
   const groupCollection = useMemo(
     () =>
@@ -1671,6 +1918,30 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
       }
 
       if (col.kind === 'publish') {
+        if (task.workId) {
+          const w = workMap.get(task.workId);
+          const effStatus = w?.publishStatus ?? 'unpublished';
+          const label =
+            effStatus === 'unpublished'
+              ? '跟随作品'
+              : `跟随作品 · ${PUBLISH_STATUS_LABELS[effStatus]}`;
+          return {
+            id: cellId,
+            type: CellType.Select,
+            data: [label],
+            displayData: [label],
+            plain: true,
+            choiceMap: {
+              [label]:
+                effStatus === 'published'
+                  ? { id: label, name: label, color: '#047857', dotColor: '#10B981' }
+                  : effStatus === 'shelved'
+                    ? { id: label, name: label, color: '#52525B', dotColor: '#A1A1AA' }
+                    : { id: label, name: label, color: '#A1A1AA' },
+            },
+            readonly: true,
+          };
+        }
         const label =
           task.publishStatus === 'published' && task.publishedAt
             ? `${PUBLISH_STATUS_LABELS.published} · ${task.publishedAt}`
@@ -2402,6 +2673,78 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
       >
         {displayBlocks.length === 0 ? (
           <div className="flex flex-col">
+            {/* 空表表头栏，确保折叠开关行位于表头正下方 */}
+            <div className="flex h-[34px] items-center overflow-x-auto border-b border-black/[0.08] bg-[#fafafa] text-xs font-medium text-zinc-500">
+              {columnDefs.map((col) => (
+                <div
+                  key={col.id}
+                  style={{ width: col.width, minWidth: Math.min(col.width, 120) }}
+                  className="shrink-0 truncate border-r border-black/[0.06] px-2.5 leading-[34px]"
+                >
+                  {col.name}
+                </div>
+              ))}
+            </div>
+            {hasCollapsedToggleBar && (
+              <div className="flex h-[32px] items-stretch divide-x divide-black/[0.08] border-b border-black/[0.08]">
+                {totalPublishedCount > 0 && (
+                  <div
+                    data-testid="published-section"
+                    className={cn(
+                      'min-w-0 flex-1 transition-colors',
+                      publishedExpanded ? 'bg-[#ECFDF5]' : 'bg-[#ECFDF5]/60',
+                    )}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={publishedExpanded}
+                      onClick={() => onTogglePublished?.()}
+                      className="flex h-full w-full items-center justify-between gap-2 px-3 text-left text-xs font-medium text-emerald-900 transition-colors hover:bg-[#ECFDF5] cursor-pointer"
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                        {publishedExpanded ? (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span className="truncate">已发布（{publishedCount} 条）</span>
+                      </span>
+                      <span className="shrink-0 text-[11px] font-normal text-emerald-700/80">
+                        {publishedExpanded ? '收起隐藏' : '展开显示'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+                {totalShelvedCount > 0 && (
+                  <div
+                    data-testid="shelved-section"
+                    className={cn(
+                      'min-w-0 flex-1 transition-colors',
+                      shelvedExpanded ? 'bg-zinc-200/70' : 'bg-zinc-100/80',
+                    )}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={shelvedExpanded}
+                      onClick={() => onToggleShelved?.()}
+                      className="flex h-full w-full items-center justify-between gap-2 px-3 text-left text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-200/60 cursor-pointer"
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                        {shelvedExpanded ? (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span className="truncate">已搁置（{shelvedCount} 条）</span>
+                      </span>
+                      <span className="shrink-0 text-[11px] font-normal text-zinc-500">
+                        {shelvedExpanded ? '收起隐藏' : '展开显示'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
             <div
               data-testid="inline-quick-add-row"
               className="flex h-10 items-center border-b border-black/[0.08] bg-[#fafafa]/80 px-2.5 transition-colors focus-within:bg-white"
@@ -2567,19 +2910,102 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
               }
             }}
             onContextMenu={handleContextMenu}
+            onItemHovered={(type, _bounds, cellItem) => {
+              if (type === RegionType.Cell && cellItem[0] >= 0 && cellItem[1] >= 0) {
+                setHoveredCell((prev) =>
+                  prev && prev[0] === cellItem[0] && prev[1] === cellItem[1] ? prev : cellItem,
+                );
+              } else {
+                setHoveredCell((prev) => (prev ? null : prev));
+              }
+            }}
             onScrollChanged={() => {
+              setHoveredCell(null);
               setLayoutTick((t) => t + 1);
             }}
           />
         )}
 
-        {/* 原生 LinearRowType.Group 作品大标题横幅精确对齐浮层（右侧预留 16px 避免遮挡纵向滚动条） */}
+        {/* 原生 LinearRowType.Group 折叠开关行与作品大标题横幅精确对齐浮层（右侧预留 16px 避免遮挡纵向滚动条） */}
         <div className="pointer-events-none absolute left-0 right-4 top-[34px] bottom-0 overflow-hidden">
           {groupHeadersLayout.map((hdr) => {
-            const block = workBlockById.get(hdr.id);
-            if (!block) return null;
             const relativeTop = hdr.y - 34;
             const isOffscreen = relativeTop < -hdr.height || relativeTop > 2400;
+
+            if (hdr.id === '__collapsed_toggle_bar__' && hasCollapsedToggleBar) {
+              return (
+                <div
+                  key="__collapsed_toggle_bar__"
+                  style={{
+                    top: relativeTop,
+                    height: hdr.height,
+                    visibility: isOffscreen ? 'hidden' : 'visible',
+                    pointerEvents: isOffscreen ? 'none' : undefined,
+                  }}
+                  className="pointer-events-auto absolute inset-x-0 z-10 flex items-stretch divide-x divide-black/[0.08] border-b border-black/[0.08] bg-white"
+                >
+                  {totalPublishedCount > 0 && (
+                    <div
+                      data-testid="published-section"
+                      className={cn(
+                        'min-w-0 flex-1 transition-colors',
+                        publishedExpanded ? 'bg-[#ECFDF5]' : 'bg-[#ECFDF5]/60',
+                      )}
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={publishedExpanded}
+                        onClick={() => onTogglePublished?.()}
+                        className="flex h-full w-full items-center justify-between gap-2 px-3 text-left text-xs font-medium text-emerald-900 transition-colors hover:bg-[#ECFDF5] cursor-pointer"
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                          {publishedExpanded ? (
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                          )}
+                          <span className="truncate">已发布（{publishedCount} 条）</span>
+                        </span>
+                        <span className="shrink-0 text-[11px] font-normal text-emerald-700/80">
+                          {publishedExpanded ? '收起隐藏' : '展开显示'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                  {totalShelvedCount > 0 && (
+                    <div
+                      data-testid="shelved-section"
+                      className={cn(
+                        'min-w-0 flex-1 transition-colors',
+                        shelvedExpanded ? 'bg-zinc-200/70' : 'bg-zinc-100/80',
+                      )}
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={shelvedExpanded}
+                        onClick={() => onToggleShelved?.()}
+                        className="flex h-full w-full items-center justify-between gap-2 px-3 text-left text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-200/60 cursor-pointer"
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                          {shelvedExpanded ? (
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                          )}
+                          <span className="truncate">已搁置（{shelvedCount} 条）</span>
+                        </span>
+                        <span className="shrink-0 text-[11px] font-normal text-zinc-500">
+                          {shelvedExpanded ? '收起隐藏' : '展开显示'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            const block = workBlockById.get(hdr.id);
+            if (!block) return null;
             const doneCount = block.tasks.filter((t) => isTaskAllStagesDone(t, stageCols)).length;
             return (
               <div
@@ -2599,10 +3025,12 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
                   taskCount={block.tasks.length}
                   doneCount={doneCount}
                   hasStages={stageCols.length > 0}
+                  isFreeTable={isFreeTable}
                   collapsed={collapsedWorkIds.has(block.work.id)}
                   isEmptyPending={block.isEmptyPending}
                   onToggleCollapse={() => onToggleWorkCollapsed(block.work.id)}
                   onRename={(nextName) => onRenameWork(block.work.id, nextName)}
+                  onPatchPublish={(patch) => onPatchWork(block.work.id, patch)}
                   onAddSegment={() => onOpenAddSegment(block.work.id)}
                   onUngroup={() => onUngroupWork(block)}
                 />
@@ -2610,6 +3038,44 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
             );
           })}
         </div>
+
+        {/* 悬停 / 选中超长标题与文本格完整内容浮层 */}
+        {(() => {
+          if (activeTextEdit || activePopover || stageQuickPopover || rowContextMenu) return null;
+          let targetCell: ICellItem | null = hoveredCell;
+          if (!targetCell && selectedCell) {
+            const colIdx = columnDefs.findIndex((c) => c.id === selectedCell.columnKey);
+            const rowIdx = visualActiveTasks.findIndex((t) => t.id === selectedCell.taskId);
+            if (colIdx >= 0 && rowIdx >= 0) targetCell = [colIdx, rowIdx];
+          }
+          if (!targetCell) return null;
+          const [colIdx, rowIdx] = targetCell;
+          const col = columnDefs[colIdx];
+          const task = visualActiveTasks[rowIdx];
+          if (!col || !task || !col.isTextCell) return null;
+          const fullText =
+            col.kind === 'title'
+              ? task.title
+              : col.kind === 'divisionNote'
+                ? task.divisionNote
+                : (task.customValues[col.id] ?? '');
+          if (!fullText) return null;
+          const bounds = gridRef.current?.getCellBounds([colIdx, rowIdx]);
+          if (!bounds || bounds.y < 34) return null;
+          if (!isTextOverflowingCell(fullText, bounds.width)) return null;
+          const hostWidth = canvasHostRef.current?.clientWidth ?? 1200;
+          const left = Math.max(8, Math.min(bounds.x, hostWidth - 360));
+          const top = Math.max(36, bounds.y + bounds.height + 2);
+          return (
+            <div
+              data-testid="cell-full-title-tooltip"
+              style={{ left, top }}
+              className="pointer-events-none absolute z-30 max-w-[min(460px,80vw)] whitespace-pre-wrap break-words rounded-[4px] border border-black/[0.12] bg-white px-2.5 py-1.5 text-xs leading-relaxed text-zinc-900 shadow-[0_8px_24px_-6px_rgba(0,0,0,0.18)]"
+            >
+              {fullText}
+            </div>
+          );
+        })()}
 
         {/* 在线状态远端聚焦浮标（叠加在 Canvas collaborators 边框上方） */}
         <div className="pointer-events-none absolute inset-0 overflow-hidden">
@@ -2853,19 +3319,37 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
           target={quickPreviewTarget}
         />
 
-        {/* 锚定发布信息 Popover */}
-        {activePopover?.kind === 'publish' && activePopoverTask && activePopoverBounds && (
-          <AnchoredPublishPopover
-            key={`${activePopover.taskId}:publish`}
-            anchorRect={activePopoverBounds}
-            task={activePopoverTask}
-            onSave={(patch) => onPatchTask(activePopoverTask.id, patch, undefined, true)}
-            onClose={() => {
-              onSetEditingFocus(activePopoverTask.id, 'publish', false);
-              setActivePopover(null);
-            }}
-          />
-        )}
+        {/* 锚定发布信息 Popover（有作品任务直接编辑所属作品发布状态） */}
+        {activePopover?.kind === 'publish' &&
+          activePopoverTask &&
+          activePopoverBounds &&
+          (() => {
+            const targetWork = activePopoverTask.workId
+              ? (workMap.get(activePopoverTask.workId) ?? null)
+              : null;
+            return (
+              <AnchoredPublishPopover
+                key={`${activePopover.taskId}:publish:${targetWork?.id ?? 'standalone'}`}
+                anchorRect={activePopoverBounds}
+                targetId={targetWork ? targetWork.id : activePopoverTask.id}
+                titleLabel={targetWork ? `作品发布信息 · ${targetWork.name}` : '发布信息'}
+                initialStatus={
+                  targetWork ? targetWork.publishStatus : activePopoverTask.publishStatus
+                }
+                initialDate={targetWork ? targetWork.publishedAt : activePopoverTask.publishedAt}
+                initialUrl={targetWork ? targetWork.publishUrl : activePopoverTask.publishUrl}
+                onSave={(patch) =>
+                  targetWork
+                    ? onPatchWork(targetWork.id, patch)
+                    : onPatchTask(activePopoverTask.id, patch, undefined, true)
+                }
+                onClose={() => {
+                  onSetEditingFocus(activePopoverTask.id, 'publish', false);
+                  setActivePopover(null);
+                }}
+              />
+            );
+          })()}
 
         {/* 锚定优先级 Popover */}
         {activePopover?.kind === 'priority' && activePopoverTask && activePopoverBounds && (
@@ -3229,22 +3713,32 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
             <Plus className="h-3.5 w-3.5 text-zinc-400" />
             在下方插入一行
           </button>
-          {!isFreeTable && rowContextMenu.task.publishStatus !== 'unpublished' && (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="context-menu-unpublish"
-              onClick={() => {
-                const t = rowContextMenu.task;
-                setRowContextMenu(null);
-                void onPatchTask(t.id, { publishStatus: 'unpublished' }, undefined, true);
-              }}
-              className="flex w-full items-center gap-2 rounded-[2px] px-2.5 py-1.5 text-xs text-zinc-700 hover:bg-black/[0.04] cursor-pointer"
-            >
-              <RotateCcw className="h-3.5 w-3.5 text-zinc-400" />
-              改为未发布
-            </button>
-          )}
+          {!isFreeTable &&
+            (() => {
+              const t = rowContextMenu.task;
+              const w = t.workId ? (workMap.get(t.workId) ?? null) : null;
+              const effStatus = getEffectivePublishInfo(t, w).publishStatus;
+              if (effStatus === 'unpublished') return null;
+              return (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="context-menu-unpublish"
+                  onClick={() => {
+                    setRowContextMenu(null);
+                    if (w) {
+                      void onPatchWork(w.id, { publishStatus: 'unpublished' });
+                    } else {
+                      void onPatchTask(t.id, { publishStatus: 'unpublished' }, undefined, true);
+                    }
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[2px] px-2.5 py-1.5 text-xs text-zinc-700 hover:bg-black/[0.04] cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 text-zinc-400" />
+                  {w ? '将所属作品改为未发布' : '改为未发布'}
+                </button>
+              );
+            })()}
           <div className="my-1 h-px bg-black/[0.06]" />
           <button
             type="button"

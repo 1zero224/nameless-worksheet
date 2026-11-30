@@ -583,14 +583,56 @@ export function registerTaskRoutes(app: FastifyInstance, deps: { db: Db; bus: Ev
             resolvedWork = resolved.work;
           }
 
+          if (
+            nextWorkId !== null &&
+            (changes.publishStatus !== undefined ||
+              changes.publishedAt !== undefined ||
+              changes.publishUrl !== undefined)
+          ) {
+            throw new AppError(
+              'VALIDATION_FAILED',
+              '归属作品的任务由所属作品统一管理发布状态，请在作品横幅中修改',
+            );
+          }
+
+          let prevWorkRow: typeof schema.works.$inferSelect | null = null;
+          if (existing.workId && nextWorkId !== existing.workId) {
+            const [fw] = await tx
+              .select()
+              .from(schema.works)
+              .where(eq(schema.works.id, existing.workId))
+              .limit(1);
+            prevWorkRow = fw ?? null;
+          }
+
           const nextTitle = changes.title ?? existing.title;
           const nextDivisionNote = changes.divisionNote ?? existing.divisionNote;
           const nextPriority = changes.priority ?? existing.priority;
-          const nextPublishStatus = changes.publishStatus ?? existing.publishStatus;
+          // 移入作品时清空任务自身发布字段；移出作品时继承原作品发布状态；独立任务沿用自身字段
+          const nextPublishStatus =
+            nextWorkId !== null
+              ? 'unpublished'
+              : changes.publishStatus !== undefined
+                ? changes.publishStatus
+                : prevWorkRow
+                  ? prevWorkRow.publishStatus
+                  : existing.publishStatus;
           const nextPublishedAt =
-            changes.publishedAt !== undefined ? changes.publishedAt : existing.publishedAt;
+            nextWorkId !== null
+              ? null
+              : changes.publishedAt !== undefined
+                ? changes.publishedAt
+                : prevWorkRow
+                  ? prevWorkRow.publishedAt
+                  : existing.publishedAt;
           const nextPublishUrl =
-            changes.publishUrl !== undefined ? changes.publishUrl : existing.publishUrl;
+            nextWorkId !== null
+              ? null
+              : changes.publishUrl !== undefined
+                ? changes.publishUrl
+                : prevWorkRow
+                  ? prevWorkRow.publishUrl
+                  : existing.publishUrl;
           const nextCustomValues: Record<string, string | null> = {
             ...(existing.customValues ?? {}),
           };
@@ -606,19 +648,10 @@ export function registerTaskRoutes(app: FastifyInstance, deps: { db: Db; bus: Ev
             patch.title = nextTitle;
           }
           if (nextWorkId !== existing.workId) {
-            let fromWorkName: string | null = null;
-            if (existing.workId) {
-              const [fw] = await tx
-                .select({ name: schema.works.name })
-                .from(schema.works)
-                .where(eq(schema.works.id, existing.workId))
-                .limit(1);
-              fromWorkName = fw?.name ?? null;
-            }
             diffs.push({
               field: 'workId',
               label: '作品',
-              from: fromWorkName,
+              from: prevWorkRow?.name ?? null,
               to: resolvedWork?.name ?? null,
             });
             patch.workId = nextWorkId;

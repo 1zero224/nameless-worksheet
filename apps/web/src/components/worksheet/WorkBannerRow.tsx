@@ -468,7 +468,7 @@ export function WorkBannerRow({
                 type="button"
                 onDoubleClick={() => setRenaming(true)}
                 title={`${work.name}（双击重命名）`}
-                className="min-w-0 max-w-[240px] truncate text-left text-[13px] font-semibold text-slate-800 hover:text-indigo-700 cursor-text"
+                className="min-w-0 truncate text-left text-[13px] font-semibold text-slate-800 hover:text-indigo-700 cursor-text"
               >
                 {work.name}
               </button>

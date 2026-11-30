@@ -267,4 +267,152 @@ describe('阶段 5 T4: 自由表格、通用文档在线表与已搁置状态', 
     ).json() as BoardResponse;
     expect(board3.cards.some((c) => c.taskId === task.id)).toBe(true);
   });
+
+  it('归属作品的任务由作品统一管理发布/搁置状态，移出作品或解散分组时继承作品发布状态', async () => {
+    const { projectA } = await createTwoProjects(env.app.ctx.db);
+
+    const wsRes = await env.app.inject({
+      method: 'POST',
+      url: '/api/worksheets',
+      headers: {
+        cookie: projectA.admin.cookie,
+        origin: TEST_ORIGIN,
+        'content-type': 'application/json',
+      },
+      payload: JSON.stringify({ name: '作品级发布测试表', template: 'standard_video' }),
+    });
+    expect(wsRes.statusCode).toBe(201);
+    const { worksheet: ws } = wsRes.json() as { worksheet: { id: string } };
+
+    const workRes = await env.app.inject({
+      method: 'POST',
+      url: `/api/worksheets/${ws.id}/works`,
+      headers: {
+        cookie: projectA.admin.cookie,
+        origin: TEST_ORIGIN,
+        'content-type': 'application/json',
+      },
+      payload: JSON.stringify({ name: '测试演唱会作品' }),
+    });
+    expect(workRes.statusCode).toBe(201);
+    const work = workRes.json() as { id: string; publishStatus: string };
+    expect(work.publishStatus).toBe('unpublished');
+
+    const t1 = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${ws.id}/tasks`,
+        headers: {
+          cookie: projectA.admin.cookie,
+          origin: TEST_ORIGIN,
+          'content-type': 'application/json',
+        },
+        payload: JSON.stringify({ title: '分段一', workId: work.id }),
+      })
+    ).json() as TaskDetail;
+
+    const t2 = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${ws.id}/tasks`,
+        headers: {
+          cookie: projectA.admin.cookie,
+          origin: TEST_ORIGIN,
+          'content-type': 'application/json',
+        },
+        payload: JSON.stringify({ title: '分段二', workId: work.id }),
+      })
+    ).json() as TaskDetail;
+
+    // 1. 禁止直接修改归属作品任务的发布状态
+    const forbidRes = await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${t1.id}`,
+      headers: {
+        cookie: projectA.admin.cookie,
+        origin: TEST_ORIGIN,
+        'content-type': 'application/json',
+      },
+      payload: JSON.stringify({ changes: { publishStatus: 'published' } }),
+    });
+    expect(forbidRes.statusCode).toBe(400);
+
+    // 2. 通过作品接口设为已发布，整组任务立即离开看板
+    const pubWorkRes = await env.app.inject({
+      method: 'PATCH',
+      url: `/api/worksheets/${ws.id}/works/${work.id}`,
+      headers: {
+        cookie: projectA.admin.cookie,
+        origin: TEST_ORIGIN,
+        'content-type': 'application/json',
+      },
+      payload: JSON.stringify({
+        publishStatus: 'published',
+        publishedAt: '2026-05-01',
+        publishUrl: 'https://example.com/concert',
+      }),
+    });
+    expect(pubWorkRes.statusCode).toBe(200);
+
+    const boardAfterPub = (
+      await env.app.inject({
+        method: 'GET',
+        url: '/api/board',
+        headers: { cookie: projectA.user.cookie },
+      })
+    ).json() as BoardResponse;
+    expect(boardAfterPub.cards.some((c) => c.taskId === t1.id || c.taskId === t2.id)).toBe(false);
+
+    // 3. 将分段一移出作品为独立任务，应自动继承作品当前发布状态与日期/链接
+    const detachRes = await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${t1.id}`,
+      headers: {
+        cookie: projectA.admin.cookie,
+        origin: TEST_ORIGIN,
+        'content-type': 'application/json',
+      },
+      payload: JSON.stringify({ changes: { workId: null }, force: true }),
+    });
+    expect(detachRes.statusCode).toBe(200);
+    const detached = detachRes.json() as TaskDetail;
+    expect(detached.workId).toBeNull();
+    expect(detached.publishStatus).toBe('published');
+    expect(detached.publishedAt).toBe('2026-05-01');
+    expect(detached.publishUrl).toBe('https://example.com/concert');
+
+    // 4. 将作品改为已搁置并解散分组，分段二应继承已搁置状态
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/worksheets/${ws.id}/works/${work.id}`,
+      headers: {
+        cookie: projectA.admin.cookie,
+        origin: TEST_ORIGIN,
+        'content-type': 'application/json',
+      },
+      payload: JSON.stringify({ publishStatus: 'shelved' }),
+    });
+    const ungroupRes = await env.app.inject({
+      method: 'POST',
+      url: `/api/worksheets/${ws.id}/works/${work.id}/ungroup`,
+      headers: {
+        cookie: projectA.admin.cookie,
+        origin: TEST_ORIGIN,
+        'content-type': 'application/json',
+      },
+      payload: JSON.stringify({ deleteSharedArtifacts: false }),
+    });
+    expect(ungroupRes.statusCode).toBe(200);
+
+    const wsFull = (
+      await env.app.inject({
+        method: 'GET',
+        url: `/api/worksheets/${ws.id}`,
+        headers: { cookie: projectA.admin.cookie },
+      })
+    ).json() as WorksheetFullResponse;
+    const t2After = wsFull.tasks.find((t) => t.id === t2.id);
+    expect(t2After?.workId).toBeNull();
+    expect(t2After?.publishStatus).toBe('shelved');
+  });
 });

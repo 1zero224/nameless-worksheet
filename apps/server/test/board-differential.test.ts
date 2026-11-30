@@ -270,6 +270,9 @@ describe('P1 差分测试与往返不变量：看板聚合查询 vs 全量纯函
         id: w.id,
         worksheetId: w.worksheetId,
         name: w.name,
+        publishStatus: w.publishStatus,
+        publishedAt: w.publishedAt,
+        publishUrl: w.publishUrl,
         createdAt: w.createdAt.toISOString(),
         updatedAt: w.updatedAt.toISOString(),
       }));

@@ -137,6 +137,7 @@ export async function exportProjectSnapshot(db: Db, projectId: string): Promise<
   const boardColNameById = new Map(boardCols.map((b) => [b.id, b.name]));
   const wsNameById = new Map(wsRows.map((w) => [w.id, w.name]));
   const workNameById = new Map(workRows.map((w) => [w.id, w.name]));
+  const workRowById = new Map(workRows.map((w) => [w.id, w]));
   const verById = new Map(versionRows.map((v) => [v.id, v]));
 
   const colsByWs = new Map<string, typeof colRows>();
@@ -211,14 +212,15 @@ export async function exportProjectSnapshot(db: Db, projectId: string): Promise<
             note: cell.note,
           });
         }
+        const workRow = t.workId ? workRowById.get(t.workId) : null;
         return {
           importSourceKey: t.importSourceKey,
-          workName: t.workId ? (workNameById.get(t.workId) ?? null) : null,
+          workName: workRow?.name ?? null,
           title: t.title,
           divisionNote: t.divisionNote,
-          publishStatus: t.publishStatus,
-          publishedAt: t.publishedAt,
-          publishUrl: t.publishUrl,
+          publishStatus: workRow ? workRow.publishStatus : t.publishStatus,
+          publishedAt: workRow ? workRow.publishedAt : t.publishedAt,
+          publishUrl: workRow ? workRow.publishUrl : t.publishUrl,
           customValues: namedCustom,
           stageCells,
         };

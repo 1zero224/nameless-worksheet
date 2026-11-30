@@ -187,9 +187,6 @@ export function registerSearchRoutes(app: FastifyInstance, deps: { db: Db }): vo
         inArray(schema.tasks.worksheetId, activeWsIds),
         isNull(schema.tasks.deletedAt),
       ];
-      if (hidePublished) {
-        taskConditions.push(eq(schema.tasks.publishStatus, 'unpublished'));
-      }
 
       const [colRows, taskRows, workRows, cellRows, memberRows, wsArtifactRows] = await Promise.all(
         [
@@ -345,10 +342,15 @@ export function registerSearchRoutes(app: FastifyInstance, deps: { db: Db }): vo
       const matched: SearchTaskItem[] = [];
       const matchedDocSheets: SearchDocSheetItem[] = [];
 
+      const workMap = new Map(workRows.map((w) => [w.id, w]));
+
       for (const task of taskRows) {
         const ws = wsMap.get(task.worksheetId);
         if (!ws) continue;
-        const workName = task.workId ? (workNameMap.get(task.workId) ?? null) : null;
+        const work = task.workId ? (workMap.get(task.workId) ?? null) : null;
+        const effectivePublishStatus = work ? work.publishStatus : task.publishStatus;
+        if (hidePublished && effectivePublishStatus !== 'unpublished') continue;
+        const workName = work?.name ?? null;
         const stageCols = stageColsByWs.get(task.worksheetId) ?? [];
         const taskCells = cellsByTask.get(task.id);
 
@@ -439,7 +441,7 @@ export function registerSearchRoutes(app: FastifyInstance, deps: { db: Db }): vo
           taskTitle: task.title,
           divisionNote: task.divisionNote,
           priority: task.priority,
-          publishStatus: task.publishStatus,
+          publishStatus: effectivePublishStatus,
           worksheetId: ws.id,
           worksheetName: ws.name,
           worksheetColor: ws.color as WorksheetColor,

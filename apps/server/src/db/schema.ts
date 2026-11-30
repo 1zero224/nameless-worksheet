@@ -274,12 +274,16 @@ export const works = pgTable(
       .notNull()
       .references(() => worksheets.id),
     name: text('name').notNull(),
+    publishStatus: publishStatusEnum('publish_status').notNull().default('unpublished'),
+    publishedAt: text('published_at'),
+    publishUrl: text('publish_url'),
     createdAt: createdAt(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
   },
   (t) => [
     uniqueIndex('works_worksheet_name_key').on(t.worksheetId, t.name),
     index('works_project_ws_idx').on(t.projectId, t.worksheetId),
+    index('works_project_publish_idx').on(t.projectId, t.publishStatus),
   ],
 );
 

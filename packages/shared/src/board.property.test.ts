@@ -82,6 +82,9 @@ const boardWorldArb: fc.Arbitrary<BoardComputeInput> = fc
               id: `work-${wi}-${k}`,
               worksheetId: `ws-${wi}`,
               name: `作品${wi}-${k}`,
+              publishStatus: 'unpublished',
+              publishedAt: null,
+              publishUrl: null,
               createdAt: NOW,
               updatedAt: NOW,
             });
@@ -231,6 +234,7 @@ function naiveBoardOracle(input: BoardComputeInput): {
   );
   const boardColIds = new Set(boardColOrder.map((c) => c.id));
   const wsMap = new Map(input.worksheets.map((w) => [w.id, w]));
+  const workMap = new Map(input.works.map((w) => [w.id, w]));
 
   const cardKeys = new Set<string>();
   const myInProgressKeys = new Set<string>();
@@ -239,7 +243,9 @@ function naiveBoardOracle(input: BoardComputeInput): {
   for (const task of input.tasks) {
     const ws = wsMap.get(task.worksheetId);
     if (!ws || ws.kind === 'free') continue;
-    if (task.publishStatus === 'published' || task.publishStatus === 'shelved') continue;
+    const work = task.workId ? (workMap.get(task.workId) ?? null) : null;
+    const effStatus = work ? work.publishStatus : task.publishStatus;
+    if (effStatus === 'published' || effStatus === 'shelved') continue;
 
     const wsStages = input.stageColumns.filter(
       (c) => c.worksheetId === task.worksheetId && c.type === 'stage',
@@ -291,6 +297,7 @@ describe('board.ts 看板与我的任务属性测试 + 差分 Oracle（fast-chec
 
         const taskMap = new Map(world.tasks.map((t) => [t.id, t]));
         const wsMap = new Map(world.worksheets.map((w) => [w.id, w]));
+        const workMap = new Map(world.works.map((w) => [w.id, w]));
         const colMap = new Map(world.stageColumns.map((c) => [c.id, c]));
         const boardColIds = new Set(world.boardColumns.map((b) => b.id));
 
@@ -301,9 +308,11 @@ describe('board.ts 看板与我的任务属性测试 + 差分 Oracle（fast-chec
           expect(actualCardKeys.has(key)).toBe(false);
           actualCardKeys.add(key);
 
-          // 2. 已发布/已搁置任务与自由表格绝不上看板
+          // 2. 已发布/已搁置任务或作品与自由表格绝不上看板
           const task = taskMap.get(card.taskId);
-          expect(task?.publishStatus).toBe('unpublished');
+          const work = task?.workId ? (workMap.get(task.workId) ?? null) : null;
+          const effStatus = work ? work.publishStatus : task?.publishStatus;
+          expect(effStatus).toBe('unpublished');
           expect(wsMap.get(card.worksheetId)?.kind).not.toBe('free');
 
           // 3. 卡片必对应本工作表存在的有效映射工序列，且该工序既非 na 也非 done

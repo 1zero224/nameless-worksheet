@@ -2,9 +2,11 @@ import {
   type Assignee,
   type ColumnChangedPayload,
   type ColumnConfig,
+  getEffectivePublishInfo,
   getEffectiveStageCell,
   type PresencePeer,
   type Priority,
+  type PublishStatus,
   type StageCell,
   type StageStatus,
   type StageUpdatedPayload,
@@ -23,7 +25,7 @@ import {
   type WorkUpdatedPayload,
 } from '@nw/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUpDown, ChevronDown, ChevronRight, History, RotateCcw } from 'lucide-react';
+import { ArrowUpDown, History, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { ApiError, apiFetch } from '@/api/client.js';
@@ -452,9 +454,11 @@ export function WorksheetDetailPage({
     setWorkFilter('');
     setKeyword('');
 
-    if (target.publishStatus === 'published') {
+    const targetWork = target.workId ? (workMap.get(target.workId) ?? null) : null;
+    const effectiveTargetPublishStatus = getEffectivePublishInfo(target, targetWork).publishStatus;
+    if (effectiveTargetPublishStatus === 'published') {
       setPublishedExpanded(true);
-    } else if (target.publishStatus === 'shelved') {
+    } else if (effectiveTargetPublishStatus === 'shelved') {
       setShelvedExpanded(true);
     }
     if (target.workId) {
@@ -480,7 +484,7 @@ export function WorksheetDetailPage({
       if (
         isDesktop &&
         data.worksheet.kind === 'task' &&
-        target.publishStatus === 'unpublished' &&
+        effectiveTargetPublishStatus === 'unpublished' &&
         targetStageCol &&
         !targetStageCol.hidden
       ) {
@@ -513,6 +517,7 @@ export function WorksheetDetailPage({
     locateOpen,
     locateStageMissing,
     data,
+    workMap,
     searchParams,
     setSearchParams,
     pushToast,
@@ -680,17 +685,27 @@ export function WorksheetDetailPage({
 
   const isFreeTable = data?.worksheet.kind === 'free';
 
+  const getTaskPublishStatus = useCallback(
+    (task: TaskDetail): PublishStatus => {
+      const work = task.workId ? (workMap.get(task.workId) ?? null) : null;
+      return getEffectivePublishInfo(task, work).publishStatus;
+    },
+    [workMap],
+  );
+
   const publishedTasks = useMemo(
     () =>
       applyFilterAndSort(
-        (data?.tasks ?? EMPTY_TASKS).filter((t) => t.publishStatus === 'published'),
+        (data?.tasks ?? EMPTY_TASKS).filter((t) => getTaskPublishStatus(t) === 'published'),
       ),
-    [data?.tasks, applyFilterAndSort],
+    [data?.tasks, applyFilterAndSort, getTaskPublishStatus],
   );
   const shelvedTasks = useMemo(
     () =>
-      applyFilterAndSort((data?.tasks ?? EMPTY_TASKS).filter((t) => t.publishStatus === 'shelved')),
-    [data?.tasks, applyFilterAndSort],
+      applyFilterAndSort(
+        (data?.tasks ?? EMPTY_TASKS).filter((t) => getTaskPublishStatus(t) === 'shelved'),
+      ),
+    [data?.tasks, applyFilterAndSort, getTaskPublishStatus],
   );
   const activeTasks = useMemo(
     () =>
@@ -698,21 +713,30 @@ export function WorksheetDetailPage({
         isFreeTable
           ? (data?.tasks ?? EMPTY_TASKS)
           : (data?.tasks ?? EMPTY_TASKS).filter((t) => {
-              if (t.publishStatus === 'unpublished') return true;
-              if (t.publishStatus === 'published') return publishedExpanded;
-              if (t.publishStatus === 'shelved') return shelvedExpanded;
+              const status = getTaskPublishStatus(t);
+              if (status === 'unpublished') return true;
+              if (status === 'published') return publishedExpanded;
+              if (status === 'shelved') return shelvedExpanded;
               return false;
             }),
       ),
-    [data?.tasks, isFreeTable, applyFilterAndSort, publishedExpanded, shelvedExpanded],
+    [
+      data?.tasks,
+      isFreeTable,
+      applyFilterAndSort,
+      getTaskPublishStatus,
+      publishedExpanded,
+      shelvedExpanded,
+    ],
   );
   const totalPublishedCount = useMemo(
-    () => (data?.tasks ?? EMPTY_TASKS).filter((t) => t.publishStatus === 'published').length,
-    [data?.tasks],
+    () =>
+      (data?.tasks ?? EMPTY_TASKS).filter((t) => getTaskPublishStatus(t) === 'published').length,
+    [data?.tasks, getTaskPublishStatus],
   );
   const totalShelvedCount = useMemo(
-    () => (data?.tasks ?? EMPTY_TASKS).filter((t) => t.publishStatus === 'shelved').length,
-    [data?.tasks],
+    () => (data?.tasks ?? EMPTY_TASKS).filter((t) => getTaskPublishStatus(t) === 'shelved').length,
+    [data?.tasks, getTaskPublishStatus],
   );
 
   // 将未发布任务组织为「无作品独立平铺块」+「作品大标题横幅块」
@@ -746,6 +770,9 @@ export function WorksheetDetailPage({
           id: task.workId,
           worksheetId: worksheetId ?? '',
           name: '未命名作品',
+          publishStatus: 'unpublished' as const,
+          publishedAt: null,
+          publishUrl: null,
           createdAt: '',
           updatedAt: '',
         };
@@ -769,6 +796,10 @@ export function WorksheetDetailPage({
     for (const w of data?.works ?? []) {
       if (emittedWorkIds.has(w.id)) continue;
       if ((data?.artifactSummary?.workArtifactCounts[w.id] ?? 0) <= 0) continue;
+      if (!isFreeTable) {
+        if (w.publishStatus === 'published' && !publishedExpanded) continue;
+        if (w.publishStatus === 'shelved' && !shelvedExpanded) continue;
+      }
       if (workIdsWithAnyTask.has(w.id) && workFilter !== w.id) continue;
       if (workFilter && workFilter !== w.id) continue;
       if (kw && !w.name.toLowerCase().includes(kw)) continue;
@@ -806,6 +837,9 @@ export function WorksheetDetailPage({
     pendingWorks,
     workFilter,
     keyword,
+    isFreeTable,
+    publishedExpanded,
+    shelvedExpanded,
   ]);
 
   const visualActiveTasks = useMemo(() => {
@@ -1055,32 +1089,76 @@ export function WorksheetDetailPage({
     [worksheetId, refetchWorksheet],
   );
 
-  const renameWork = useCallback(
-    async (targetWorkId: string, newName: string) => {
+  const patchWork = useCallback(
+    async (
+      targetWorkId: string,
+      body: {
+        name?: string;
+        publishStatus?: PublishStatus;
+        publishedAt?: string | null;
+        publishUrl?: string | null;
+      },
+    ) => {
       if (!worksheetId) return;
+      const prevWork = workMap.get(targetWorkId);
       try {
         const updated = await apiFetch<Work>(
           `/api/worksheets/${worksheetId}/works/${targetWorkId}`,
           {
             method: 'PATCH',
-            body: { name: newName },
+            body,
           },
         );
         queryClient.setQueryData<WorksheetFullResponse>(queryKeys.worksheet(worksheetId), (old) =>
           old ? { ...old, works: old.works.map((w) => (w.id === updated.id ? updated : w)) } : old,
         );
         setPendingWorks((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+        void queryClient.invalidateQueries({ queryKey: queryKeys.worksheets });
         void queryClient.invalidateQueries({ queryKey: queryKeys.board });
-        pushToast({ message: '作品名已更新', variant: 'success' });
+        if (body.name !== undefined && prevWork?.name !== updated.name) {
+          pushToast({ message: '作品名已更新', variant: 'success' });
+        } else if (
+          prevWork?.publishStatus === 'unpublished' &&
+          updated.publishStatus === 'published'
+        ) {
+          pushToast({
+            message: `作品「${updated.name}」已标记发布，已隐藏至表头下方「已发布」`,
+            variant: 'success',
+          });
+        } else if (
+          prevWork?.publishStatus === 'unpublished' &&
+          updated.publishStatus === 'shelved'
+        ) {
+          pushToast({
+            message: `作品「${updated.name}」已标记搁置，已隐藏至表头下方「已搁置」`,
+            variant: 'info',
+          });
+        } else if (
+          prevWork &&
+          prevWork.publishStatus !== 'unpublished' &&
+          updated.publishStatus === 'unpublished'
+        ) {
+          pushToast({
+            message: `作品「${updated.name}」已恢复为未发布`,
+            variant: 'success',
+          });
+        }
       } catch (err) {
         pushToast({
-          message: err instanceof ApiError ? err.message : '重命名作品失败',
+          message: err instanceof ApiError ? err.message : '更新作品失败',
           variant: 'error',
         });
         throw err;
       }
     },
-    [worksheetId, queryClient, pushToast],
+    [worksheetId, workMap, queryClient, pushToast],
+  );
+
+  const renameWork = useCallback(
+    async (targetWorkId: string, newName: string) => {
+      await patchWork(targetWorkId, { name: newName });
+    },
+    [patchWork],
   );
 
   const handleConfirmUngroupWork = useCallback(async () => {
@@ -1395,72 +1473,7 @@ export function WorksheetDetailPage({
         </div>
       </div>
 
-      {/* 顶部紧凑 30px「已发布（N 条）」与「已搁置（M 条）」原生行展开/折叠开关条（制作工作表专用） */}
-      {!isFreeTable && (totalPublishedCount > 0 || totalShelvedCount > 0) && (
-        <div className="shrink-0 border-b border-black/[0.08]">
-          <div className="flex items-stretch divide-x divide-black/[0.08]">
-            {totalPublishedCount > 0 && (
-              <div
-                data-testid="published-section"
-                className={cn(
-                  'min-w-0 flex-1 transition-colors',
-                  publishedExpanded ? 'bg-[#ECFDF5]' : 'bg-[#ECFDF5]/60',
-                )}
-              >
-                <button
-                  type="button"
-                  aria-expanded={publishedExpanded}
-                  onClick={() => setPublishedExpanded((v) => !v)}
-                  className="flex h-[30px] w-full items-center justify-between gap-2 px-3 text-left text-xs font-medium text-emerald-900 transition-colors hover:bg-[#ECFDF5] cursor-pointer"
-                >
-                  <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                    {publishedExpanded ? (
-                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                    )}
-                    <span className="truncate">已发布（{publishedTasks.length} 条）</span>
-                  </span>
-                  <span className="shrink-0 text-[11px] font-normal text-emerald-700/80">
-                    {publishedExpanded ? '收起隐藏' : '展开显示'}
-                  </span>
-                </button>
-              </div>
-            )}
-
-            {totalShelvedCount > 0 && (
-              <div
-                data-testid="shelved-section"
-                className={cn(
-                  'min-w-0 flex-1 transition-colors',
-                  shelvedExpanded ? 'bg-zinc-200/70' : 'bg-zinc-100/80',
-                )}
-              >
-                <button
-                  type="button"
-                  aria-expanded={shelvedExpanded}
-                  onClick={() => setShelvedExpanded((v) => !v)}
-                  className="flex h-[30px] w-full items-center justify-between gap-2 px-3 text-left text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-200/60 cursor-pointer"
-                >
-                  <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                    {shelvedExpanded ? (
-                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                    )}
-                    <span className="truncate">已搁置（{shelvedTasks.length} 条）</span>
-                  </span>
-                  <span className="shrink-0 text-[11px] font-normal text-zinc-500">
-                    {shelvedExpanded ? '收起隐藏' : '展开显示'}
-                  </span>
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* 主视图区：Teable Canvas Grid */}
+      {/* 主视图区：Teable Canvas Grid（含表头正下方的已发布/已搁置原生行折叠开关条） */}
       <WorksheetCanvasGrid
         worksheet={data.worksheet}
         columns={data.columns}
@@ -1484,9 +1497,18 @@ export function WorksheetDetailPage({
         isFilteredOrSorted={isFilteredOrSorted}
         createTaskPending={createTaskMutation.isPending}
         createWorkPending={createWorkMutation.isPending}
+        totalPublishedCount={totalPublishedCount}
+        publishedCount={publishedTasks.length}
+        publishedExpanded={publishedExpanded}
+        onTogglePublished={() => setPublishedExpanded((v) => !v)}
+        totalShelvedCount={totalShelvedCount}
+        shelvedCount={shelvedTasks.length}
+        shelvedExpanded={shelvedExpanded}
+        onToggleShelved={() => setShelvedExpanded((v) => !v)}
         onSelectCell={selectCell}
         onSetEditingFocus={setEditingFocus}
         onPatchTask={patchTask}
+        onPatchWork={patchWork}
         onPatchStage={patchStage}
         onCreateTask={(payload) => createTaskMutation.mutate(payload)}
         onCreateWork={async (name) => {

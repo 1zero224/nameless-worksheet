@@ -166,8 +166,8 @@ export function TaskDetailDrawer({
     setWorkNameInput(w?.name ?? '');
     setWorkMenuOpen(false);
     setDivisionNote(task.divisionNote);
-    setPublishedAt(task.publishedAt ?? '');
-    setPublishUrl(task.publishUrl ?? '');
+    setPublishedAt((w ? w.publishedAt : task.publishedAt) ?? '');
+    setPublishUrl((w ? w.publishUrl : task.publishUrl) ?? '');
     const nextCustom: Record<string, string> = {};
     for (const c of wsData.columns) {
       if (c.type !== 'stage') {
@@ -212,6 +212,23 @@ export function TaskDetailDrawer({
     onError: (err) => {
       pushToast({
         message: err instanceof ApiError ? err.message : '保存失败',
+        variant: 'error',
+      });
+    },
+  });
+
+  const patchWorkMutation = useMutation({
+    mutationFn: (payload: { workId: string; body: Record<string, unknown> }) =>
+      apiFetch(`/api/worksheets/${worksheetId}/works/${payload.workId}`, {
+        method: 'PATCH',
+        body: payload.body,
+      }),
+    onSuccess: () => {
+      invalidateAll();
+    },
+    onError: (err) => {
+      pushToast({
+        message: err instanceof ApiError ? err.message : '保存作品发布信息失败',
         variant: 'error',
       });
     },
@@ -580,7 +597,14 @@ export function TaskDetailDrawer({
               </div>
 
               <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
-                <div className="text-xs font-semibold text-slate-700">发布信息</div>
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <div className="text-xs font-semibold text-slate-700">
+                    {currentWork ? `作品发布信息 · ${currentWork.name}` : '发布信息'}
+                  </div>
+                  {currentWork && (
+                    <span className="text-[11px] text-indigo-600/80">对所属作品下全部任务生效</span>
+                  )}
+                </div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <div>
                     <Label htmlFor="detail-publish-status" className="text-xs">
@@ -588,8 +612,17 @@ export function TaskDetailDrawer({
                     </Label>
                     <SelectField
                       id="detail-publish-status"
-                      value={task.publishStatus}
-                      onValueChange={(val) => patchTaskMutation.mutate({ publishStatus: val })}
+                      value={currentWork ? currentWork.publishStatus : task.publishStatus}
+                      onValueChange={(val) => {
+                        if (currentWork) {
+                          patchWorkMutation.mutate({
+                            workId: currentWork.id,
+                            body: { publishStatus: val },
+                          });
+                        } else {
+                          patchTaskMutation.mutate({ publishStatus: val });
+                        }
+                      }}
                       options={PUBLISH_STATUSES.map((s) => ({
                         value: s,
                         label: PUBLISH_STATUS_LABELS[s],
@@ -612,7 +645,14 @@ export function TaskDetailDrawer({
                       value={publishedAt}
                       onChange={(e) => {
                         setPublishedAt(e.target.value);
-                        patchTaskMutation.mutate({ publishedAt: e.target.value || null });
+                        if (currentWork) {
+                          patchWorkMutation.mutate({
+                            workId: currentWork.id,
+                            body: { publishedAt: e.target.value || null },
+                          });
+                        } else {
+                          patchTaskMutation.mutate({ publishedAt: e.target.value || null });
+                        }
                       }}
                     />
                   </div>
@@ -628,15 +668,23 @@ export function TaskDetailDrawer({
                       value={publishUrl}
                       onChange={(e) => setPublishUrl(e.target.value)}
                       onBlur={() => {
-                        if ((publishUrl.trim() || null) !== task.publishUrl) {
-                          patchTaskMutation.mutate({ publishUrl: publishUrl.trim() || null });
+                        const prevUrl = currentWork ? currentWork.publishUrl : task.publishUrl;
+                        if ((publishUrl.trim() || null) !== prevUrl) {
+                          if (currentWork) {
+                            patchWorkMutation.mutate({
+                              workId: currentWork.id,
+                              body: { publishUrl: publishUrl.trim() || null },
+                            });
+                          } else {
+                            patchTaskMutation.mutate({ publishUrl: publishUrl.trim() || null });
+                          }
                         }
                       }}
                       placeholder="https://..."
                     />
-                    {task.publishUrl && (
+                    {(currentWork ? currentWork.publishUrl : task.publishUrl) && (
                       <a
-                        href={task.publishUrl}
+                        href={(currentWork ? currentWork.publishUrl : task.publishUrl) ?? undefined}
                         target="_blank"
                         rel="noopener noreferrer"
                         aria-label="打开外链"

@@ -147,7 +147,10 @@ export function registerBoardRoutes(app: FastifyInstance, deps: { db: Db }): voi
     const activeWorkIds = new Set(
       taskRows.map((t) => t.workId).filter((id): id is string => id !== null),
     );
-    const visibleWorks = workRows.filter((w) => activeWorkIds.has(w.id)).map(toWorkDto);
+    const allWorkDtos = workRows.map(toWorkDto);
+    const visibleWorks = allWorkDtos.filter(
+      (w) => activeWorkIds.has(w.id) && w.publishStatus === 'unpublished',
+    );
 
     const taskInputs: BoardTaskInput[] = taskRows.map((t) => ({
       id: t.id,
@@ -167,7 +170,7 @@ export function registerBoardRoutes(app: FastifyInstance, deps: { db: Db }): voi
       boardColumns,
       worksheets,
       stageColumns: stageColRows.map(toColumnConfigDto),
-      works: visibleWorks,
+      works: allWorkDtos,
       tasks: taskInputs,
       currentUserId: auth.userId,
     });

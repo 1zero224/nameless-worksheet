@@ -386,12 +386,36 @@ export async function importWorkbook(opts: {
 
       for (const workName of plannedWs.works) {
         if (workIdByName.has(workName)) continue;
+        const workTasks = plannedWs.tasks.filter((t) => t.workName === workName);
+        let workPublishStatus: 'unpublished' | 'published' | 'shelved' = 'unpublished';
+        let workPublishedAt: string | null = null;
+        let workPublishUrl: string | null = null;
+        if (workTasks.length > 0) {
+          if (workTasks.every((t) => t.publishStatus === 'published')) {
+            workPublishStatus = 'published';
+            const dates = workTasks
+              .map((t) => t.publishedAt)
+              .filter((d): d is string => Boolean(d))
+              .sort();
+            workPublishedAt = dates[dates.length - 1] ?? null;
+            workPublishUrl =
+              workTasks.map((t) => t.publishUrl).find((u): u is string => Boolean(u)) ?? null;
+          } else if (
+            workTasks.every((t) => t.publishStatus !== 'unpublished') &&
+            workTasks.some((t) => t.publishStatus === 'shelved')
+          ) {
+            workPublishStatus = 'shelved';
+          }
+        }
         const [createdWork] = await tx
           .insert(schema.works)
           .values({
             projectId: opts.projectId,
             worksheetId: wsRow.id,
             name: workName,
+            publishStatus: workPublishStatus,
+            publishedAt: workPublishedAt,
+            publishUrl: workPublishUrl,
           })
           .returning({ id: schema.works.id });
         if (!createdWork) throw new Error(`创建作品失败：${workName}`);
@@ -459,9 +483,9 @@ export async function importWorkbook(opts: {
             title: pt.title,
             divisionNote: pt.divisionNote,
             priority: 'normal',
-            publishStatus: pt.publishStatus,
-            publishedAt: pt.publishedAt,
-            publishUrl: pt.publishUrl,
+            publishStatus: workId ? 'unpublished' : pt.publishStatus,
+            publishedAt: workId ? null : pt.publishedAt,
+            publishUrl: workId ? null : pt.publishUrl,
             customValues: mappedCustomValues,
             sortOrder,
             importBatchId: effectiveBatchId,

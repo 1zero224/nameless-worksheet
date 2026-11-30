@@ -133,6 +133,9 @@ describe('board.ts 看板与我的任务推导（A22/A23/A28）', () => {
     id: '40000000-0000-7000-8000-000000000001',
     worksheetId: WS_VIDEO,
     name: '5th 演唱会花絮',
+    publishStatus: 'unpublished',
+    publishedAt: null,
+    publishUrl: null,
     createdAt: NOW,
     updatedAt: NOW,
   };

@@ -150,10 +150,11 @@ export function computeBoardData(input: BoardComputeInput): {
     const ws = wsMap.get(task.worksheetId);
     if (!ws) continue;
     if (ws.kind === 'free') continue;
-    if (isTaskClosedFromBoard(task)) continue;
+    const work = task.workId ? (workMap.get(task.workId) ?? null) : null;
+    const effectivePublishStatus = work ? work.publishStatus : task.publishStatus;
+    if (isTaskClosedFromBoard({ publishStatus: effectivePublishStatus })) continue;
 
     const wsStages = stagesByWs.get(ws.id) ?? [];
-    const work = task.workId ? (workMap.get(task.workId) ?? null) : null;
 
     // 1. 适用工序（过滤 status === 'na'）
     const applicable: Array<{ col: ColumnConfig; cell: StageCell }> = [];
@@ -185,7 +186,7 @@ export function computeBoardData(input: BoardComputeInput): {
             taskTitle: task.title,
             divisionNote: task.divisionNote,
             priority: task.priority,
-            publishStatus: task.publishStatus,
+            publishStatus: effectivePublishStatus,
             worksheetId: ws.id,
             worksheetName: ws.name,
             worksheetColor: ws.color,
@@ -311,10 +312,11 @@ export function computeMyTasks(input: Omit<BoardComputeInput, 'boardColumns'>): 
     const ws = wsMap.get(task.worksheetId);
     if (!ws) continue;
     if (ws.kind === 'free') continue;
-    if (task.publishStatus === 'shelved') continue;
-    const wsStages = stagesByWs.get(ws.id) ?? [];
     const work = task.workId ? (workMap.get(task.workId) ?? null) : null;
-    const published = isTaskPublished(task);
+    const effectivePublishStatus = work ? work.publishStatus : task.publishStatus;
+    if (effectivePublishStatus === 'shelved') continue;
+    const wsStages = stagesByWs.get(ws.id) ?? [];
+    const published = isTaskPublished({ publishStatus: effectivePublishStatus });
 
     const applicable: Array<{ col: ColumnConfig; cell: StageCell }> = [];
     for (const col of wsStages) {
@@ -343,7 +345,7 @@ export function computeMyTasks(input: Omit<BoardComputeInput, 'boardColumns'>): 
         taskTitle: task.title,
         divisionNote: task.divisionNote,
         priority: task.priority,
-        publishStatus: task.publishStatus,
+        publishStatus: effectivePublishStatus,
         worksheetId: ws.id,
         worksheetName: ws.name,
         worksheetColor: ws.color,

@@ -4,6 +4,7 @@ import {
   createWorksheetBodySchema,
   generateKeyBetween,
   generateNKeysBetween,
+  PUBLISH_STATUS_LABELS,
   reorderIdsBodySchema,
   type StageCell,
   type SystemColumnsConfig,
@@ -64,6 +65,9 @@ export function toWorkDto(row: typeof schema.works.$inferSelect): Work {
     id: row.id,
     worksheetId: row.worksheetId,
     name: row.name,
+    publishStatus: row.publishStatus,
+    publishedAt: row.publishedAt,
+    publishUrl: row.publishUrl,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -147,10 +151,11 @@ export async function listWorksheetSummaries(
     .select({
       worksheetId: schema.tasks.worksheetId,
       total: sql<number>`count(*)::int`,
-      unpublished: sql<number>`count(*) FILTER (WHERE ${schema.tasks.publishStatus} = 'unpublished')::int`,
-      shelved: sql<number>`count(*) FILTER (WHERE ${schema.tasks.publishStatus} = 'shelved')::int`,
+      unpublished: sql<number>`count(*) FILTER (WHERE COALESCE(${schema.works.publishStatus}, ${schema.tasks.publishStatus}) = 'unpublished')::int`,
+      shelved: sql<number>`count(*) FILTER (WHERE COALESCE(${schema.works.publishStatus}, ${schema.tasks.publishStatus}) = 'shelved')::int`,
     })
     .from(schema.tasks)
+    .leftJoin(schema.works, eq(schema.tasks.workId, schema.works.id))
     .where(and(eq(schema.tasks.projectId, projectId), isNull(schema.tasks.deletedAt)))
     .groupBy(schema.tasks.worksheetId);
 
@@ -786,22 +791,85 @@ export function registerWorksheetRoutes(
               .limit(1);
             if (!existing) throw notFound();
 
-            const [updated] = await tx
-              .update(schema.works)
-              .set({ name: body.name, updatedAt: new Date() })
-              .where(
-                and(
-                  eq(schema.works.projectId, auth.projectId),
-                  eq(schema.works.worksheetId, worksheetId),
-                  eq(schema.works.id, workId),
-                ),
-              )
-              .returning();
+            const nextName = body.name ?? existing.name;
+            const nextPublishStatus =
+              ws.kind === 'free'
+                ? existing.publishStatus
+                : (body.publishStatus ?? existing.publishStatus);
+            const nextPublishedAt =
+              ws.kind === 'free'
+                ? existing.publishedAt
+                : body.publishedAt !== undefined
+                  ? body.publishedAt
+                  : existing.publishedAt;
+            const nextPublishUrl =
+              ws.kind === 'free'
+                ? existing.publishUrl
+                : body.publishUrl !== undefined
+                  ? body.publishUrl
+                  : existing.publishUrl;
+
+            const changed =
+              existing.name !== nextName ||
+              existing.publishStatus !== nextPublishStatus ||
+              existing.publishedAt !== nextPublishedAt ||
+              existing.publishUrl !== nextPublishUrl;
+
+            const [updated] = changed
+              ? await tx
+                  .update(schema.works)
+                  .set({
+                    name: nextName,
+                    publishStatus: nextPublishStatus,
+                    publishedAt: nextPublishedAt,
+                    publishUrl: nextPublishUrl,
+                    updatedAt: new Date(),
+                  })
+                  .where(
+                    and(
+                      eq(schema.works.projectId, auth.projectId),
+                      eq(schema.works.worksheetId, worksheetId),
+                      eq(schema.works.id, workId),
+                    ),
+                  )
+                  .returning()
+              : [existing];
             if (!updated) throw notFound();
 
             const dto = toWorkDto(updated);
 
-            if (existing.name !== updated.name) {
+            if (changed) {
+              const summaryParts: string[] = [];
+              if (existing.name !== updated.name) {
+                summaryParts.push(`重命名为「${updated.name}」`);
+              }
+              if (existing.publishStatus !== updated.publishStatus) {
+                summaryParts.push(
+                  `发布状态改为「${PUBLISH_STATUS_LABELS[updated.publishStatus]}」`,
+                );
+              } else if (
+                existing.publishedAt !== updated.publishedAt ||
+                existing.publishUrl !== updated.publishUrl
+              ) {
+                summaryParts.push('更新了发布信息');
+              }
+
+              await recordChangeLog(tx, {
+                projectId: auth.projectId,
+                worksheetId,
+                taskId: null,
+                actorUserId: auth.userId,
+                action: 'work.updated',
+                summary: `更新了作品「${existing.name}」：${summaryParts.join('，')}`,
+                changes: {
+                  workId: updated.id,
+                  workName: updated.name,
+                  fromName: existing.name,
+                  publishStatus: updated.publishStatus,
+                  publishedAt: updated.publishedAt,
+                },
+              });
+
               emit({
                 scope: { type: 'worksheet', id: worksheetId },
                 type: 'work.updated',
@@ -864,6 +932,9 @@ export function registerWorksheetRoutes(
             .update(schema.tasks)
             .set({
               workId: null,
+              publishStatus: work.publishStatus,
+              publishedAt: work.publishedAt,
+              publishUrl: work.publishUrl,
               revision: sql`${schema.tasks.revision} + 1`,
               updatedAt: now,
             })
