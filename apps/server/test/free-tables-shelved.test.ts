@@ -1,4 +1,11 @@
-import type { BoardResponse, MyTasksResponse, SearchResponse, WorksheetSummary } from '@nw/shared';
+import type {
+  BoardResponse,
+  MyTasksResponse,
+  SearchResponse,
+  TaskDetail,
+  WorksheetFullResponse,
+  WorksheetSummary,
+} from '@nw/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestEnv, createTwoProjects, TEST_ORIGIN, type TestEnv } from './helpers.js';
 
