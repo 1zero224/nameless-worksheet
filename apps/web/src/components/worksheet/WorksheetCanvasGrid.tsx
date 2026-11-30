@@ -35,6 +35,7 @@ import {
   Paperclip,
   Pencil,
   Plus,
+  RotateCcw,
   Share2,
   Trash2,
   Unlink,
@@ -3228,6 +3229,22 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
             <Plus className="h-3.5 w-3.5 text-zinc-400" />
             在下方插入一行
           </button>
+          {!isFreeTable && rowContextMenu.task.publishStatus !== 'unpublished' && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="context-menu-unpublish"
+              onClick={() => {
+                const t = rowContextMenu.task;
+                setRowContextMenu(null);
+                void onPatchTask(t.id, { publishStatus: 'unpublished' }, undefined, true);
+              }}
+              className="flex w-full items-center gap-2 rounded-[2px] px-2.5 py-1.5 text-xs text-zinc-700 hover:bg-black/[0.04] cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-zinc-400" />
+              改为未发布
+            </button>
+          )}
           <div className="my-1 h-px bg-black/[0.06]" />
           <button
             type="button"

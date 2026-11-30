@@ -400,8 +400,10 @@ test.describe('阶段 2 端到端验收（V1–V14 + Teable Canvas 表格与作�
     await expect(pageA.getByTestId('published-section')).toContainText('已发布（1 条）');
     await expect(pageA.getByTestId('worksheet-main-table')).not.toContainText('5th 花絮 P2');
     await pageA.getByRole('button', { name: /已发布（1 条）/ }).click();
-    await expect(pageA.getByTestId('published-section')).toContainText('5th 花絮 P2');
+    await expect(pageA.getByTestId('worksheet-main-table')).toContainText('5th 花絮 P2');
     await expect(pageA.getByTestId('worksheet-main-table')).toContainText('待发全完任务');
+    await pageA.getByRole('button', { name: /已发布（1 条）/ }).click();
+    await expect(pageA.getByTestId('worksheet-main-table')).not.toContainText('5th 花絮 P2');
 
     // V4: 删除「待发全完任务」，由另一用户在修改记录中一键恢复
     const doneRow = pageA.locator('[data-task-row]', { hasText: '待发全完任务' });

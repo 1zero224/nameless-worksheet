@@ -402,14 +402,19 @@ test.describe('阶段 5 端到端验收（V1–V4 & V8：自由表格、/docs �
       await page.goto('/');
       await expect(page.locator('body')).not.toContainText('五期待搁置任务');
 
-      // 回到工作表展开已搁置区并一键「改为未发布」恢复
+      // 回到工作表在主表格中原地展开已搁置行，并通过发布信息格改为「未发布」恢复
       await page.goto(`/worksheets/${worksheet.id}`);
+      await expect(page.getByTestId('worksheet-main-table')).not.toContainText('五期待搁置任务');
       await page
         .getByTestId('shelved-section')
         .getByRole('button', { name: /已搁置（1 条）/ })
         .click();
-      await expect(page.getByTestId('shelved-section')).toContainText('五期待搁置任务');
-      await page.getByTestId('shelved-section').getByRole('button', { name: '改为未发布' }).click();
+      await expect(page.getByTestId('worksheet-main-table')).toContainText('五期待搁置任务');
+      await clickCanvasCell(page, t1.id, 'publish');
+      const restorePopover = page.getByTestId('publish-cell-popover');
+      await expect(restorePopover).toBeVisible();
+      await restorePopover.getByRole('button', { name: '未发布', exact: true }).click();
+      await restorePopover.getByRole('button', { name: '保存', exact: true }).click();
 
       await expect(page.getByTestId('shelved-section')).toHaveCount(0);
       await expect(page.getByTestId('worksheet-main-table')).toContainText('五期待搁置任务');

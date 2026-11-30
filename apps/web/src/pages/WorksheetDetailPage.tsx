@@ -43,7 +43,6 @@ import {
   type CellChangeLogScope,
   ChangeLogDrawer,
 } from '@/components/worksheet/ChangeLogDrawer.js';
-import { CollapsedTasksTable } from '@/components/worksheet/CollapsedTasksTable.js';
 import { ColumnManagerModal } from '@/components/worksheet/ColumnManagerModal.js';
 import { FieldVisibilityPopover } from '@/components/worksheet/FieldVisibilityPopover.js';
 import {
@@ -698,9 +697,14 @@ export function WorksheetDetailPage({
       applyFilterAndSort(
         isFreeTable
           ? (data?.tasks ?? EMPTY_TASKS)
-          : (data?.tasks ?? EMPTY_TASKS).filter((t) => t.publishStatus === 'unpublished'),
+          : (data?.tasks ?? EMPTY_TASKS).filter((t) => {
+              if (t.publishStatus === 'unpublished') return true;
+              if (t.publishStatus === 'published') return publishedExpanded;
+              if (t.publishStatus === 'shelved') return shelvedExpanded;
+              return false;
+            }),
       ),
-    [data?.tasks, isFreeTable, applyFilterAndSort],
+    [data?.tasks, isFreeTable, applyFilterAndSort, publishedExpanded, shelvedExpanded],
   );
   const totalPublishedCount = useMemo(
     () => (data?.tasks ?? EMPTY_TASKS).filter((t) => t.publishStatus === 'published').length,
@@ -1391,20 +1395,21 @@ export function WorksheetDetailPage({
         </div>
       </div>
 
-      {/* 顶部紧凑 30px「已发布（N 条）」与「已搁置（M 条）」折叠条（制作工作表专用） */}
+      {/* 顶部紧凑 30px「已发布（N 条）」与「已搁置（M 条）」原生行展开/折叠开关条（制作工作表专用） */}
       {!isFreeTable && (totalPublishedCount > 0 || totalShelvedCount > 0) && (
         <div className="shrink-0 border-b border-black/[0.08]">
-          <div className="flex flex-wrap items-stretch divide-x divide-black/[0.08]">
+          <div className="flex items-stretch divide-x divide-black/[0.08]">
             {totalPublishedCount > 0 && (
               <div
                 data-testid="published-section"
                 className={cn(
-                  'min-w-0 bg-[#ECFDF5]/60',
-                  publishedExpanded ? 'w-full border-b border-black/[0.06]' : 'flex-1',
+                  'min-w-0 flex-1 transition-colors',
+                  publishedExpanded ? 'bg-[#ECFDF5]' : 'bg-[#ECFDF5]/60',
                 )}
               >
                 <button
                   type="button"
+                  aria-expanded={publishedExpanded}
                   onClick={() => setPublishedExpanded((v) => !v)}
                   className="flex h-[30px] w-full items-center justify-between gap-2 px-3 text-left text-xs font-medium text-emerald-900 transition-colors hover:bg-[#ECFDF5] cursor-pointer"
                 >
@@ -1417,36 +1422,23 @@ export function WorksheetDetailPage({
                     <span className="truncate">已发布（{publishedTasks.length} 条）</span>
                   </span>
                   <span className="shrink-0 text-[11px] font-normal text-emerald-700/80">
-                    {publishedExpanded ? '收起' : '展开查看'}
+                    {publishedExpanded ? '收起隐藏' : '展开显示'}
                   </span>
                 </button>
-
-                {publishedExpanded && (
-                  <CollapsedTasksTable
-                    worksheet={data.worksheet}
-                    columns={data.columns}
-                    tasks={publishedTasks}
-                    workMap={workMap}
-                    userMap={userMap}
-                    artifactSummary={data.artifactSummary}
-                    maxHeightClass={activeTasks.length === 0 ? 'max-h-[65vh]' : 'max-h-[42vh]'}
-                    emptyText="暂无符合当前筛选条件的已发布任务"
-                    onUnpublish={(taskId) =>
-                      void patchTask(taskId, { publishStatus: 'unpublished' }, undefined, true)
-                    }
-                    onOpenDetail={(taskId) => setDetailTaskId(taskId)}
-                  />
-                )}
               </div>
             )}
 
             {totalShelvedCount > 0 && (
               <div
                 data-testid="shelved-section"
-                className={cn('min-w-0 bg-zinc-100/80', shelvedExpanded ? 'w-full' : 'flex-1')}
+                className={cn(
+                  'min-w-0 flex-1 transition-colors',
+                  shelvedExpanded ? 'bg-zinc-200/70' : 'bg-zinc-100/80',
+                )}
               >
                 <button
                   type="button"
+                  aria-expanded={shelvedExpanded}
                   onClick={() => setShelvedExpanded((v) => !v)}
                   className="flex h-[30px] w-full items-center justify-between gap-2 px-3 text-left text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-200/60 cursor-pointer"
                 >
@@ -1459,26 +1451,9 @@ export function WorksheetDetailPage({
                     <span className="truncate">已搁置（{shelvedTasks.length} 条）</span>
                   </span>
                   <span className="shrink-0 text-[11px] font-normal text-zinc-500">
-                    {shelvedExpanded ? '收起' : '展开查看'}
+                    {shelvedExpanded ? '收起隐藏' : '展开显示'}
                   </span>
                 </button>
-
-                {shelvedExpanded && (
-                  <CollapsedTasksTable
-                    worksheet={data.worksheet}
-                    columns={data.columns}
-                    tasks={shelvedTasks}
-                    workMap={workMap}
-                    userMap={userMap}
-                    artifactSummary={data.artifactSummary}
-                    maxHeightClass={activeTasks.length === 0 ? 'max-h-[65vh]' : 'max-h-[42vh]'}
-                    emptyText="暂无符合当前筛选条件的已搁置任务"
-                    onUnpublish={(taskId) =>
-                      void patchTask(taskId, { publishStatus: 'unpublished' }, undefined, true)
-                    }
-                    onOpenDetail={(taskId) => setDetailTaskId(taskId)}
-                  />
-                )}
               </div>
             )}
           </div>
