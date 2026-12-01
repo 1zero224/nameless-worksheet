@@ -350,11 +350,13 @@ function CanvasWorkBannerOverlay({
       data-work-banner={work.id}
       style={{ top, height }}
       className={cn(
-        'pointer-events-auto absolute inset-x-0 flex items-center justify-start gap-2 border-y border-indigo-200/80 border-l-[3px] border-l-indigo-500 bg-[#F4F6FF] pl-2 pr-5',
+        'pointer-events-auto absolute inset-x-0 flex items-center justify-start gap-2 border-y border-indigo-200/70 bg-[#F4F6FF] pl-2.5 pr-5',
         renaming ? 'z-30 overflow-visible' : 'z-10 overflow-hidden',
       )}
     >
       <div className="flex min-w-0 shrink items-center gap-1.5">
+        <span aria-hidden="true" className="h-4 w-[3px] shrink-0 bg-indigo-500" />
+
         <button
           type="button"
           onClick={onToggleCollapse}
@@ -1953,7 +1955,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
           isCollapsed,
         });
         if (!isCollapsed && block.tasks.length > 0) {
-          pts.push({ type: LinearRowType.Row, count: block.tasks.length, isGrouped: true });
+          pts.push({ type: LinearRowType.Row, count: block.tasks.length });
         }
         const nextBlock = displayBlocks[idx + 1];
         if (nextBlock?.kind === 'standalone') {
@@ -2004,17 +2006,6 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     return list;
   }, [peers]);
 
-  const lastTaskIdInWorkSet = useMemo(() => {
-    const set = new Set<string>();
-    for (const block of displayBlocks) {
-      if (block.kind === 'work' && block.tasks.length > 0) {
-        const last = block.tasks[block.tasks.length - 1];
-        if (last) set.add(last.id);
-      }
-    }
-    return set;
-  }, [displayBlocks]);
-
   const highlightedRowIndex = useMemo(() => {
     if (!highlightedTaskId) return null;
     const idx = visualActiveTasks.findIndex((t) => t.id === highlightedTaskId);
@@ -2039,12 +2030,6 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
           data: task.title,
           displayData: task.title,
           readonly: true,
-          treeBranch:
-            !isFreeTable && task.workId
-              ? lastTaskIdInWorkSet.has(task.id)
-                ? 'last'
-                : 'middle'
-              : undefined,
         };
       }
 
@@ -2222,15 +2207,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         readonly: true,
       };
     },
-    [
-      columnDefs,
-      visualActiveTasks,
-      workMap,
-      userMap,
-      artifactSummary,
-      isFreeTable,
-      lastTaskIdInWorkSet,
-    ],
+    [columnDefs, visualActiveTasks, workMap, userMap, artifactSummary],
   );
 
   // 打开指定单元格编辑器（支持文本内联编辑或结构化 Popover）
@@ -3247,9 +3224,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
           if (!fullText) return null;
           const bounds = gridRef.current?.getCellBounds([colIdx, rowIdx]);
           if (!bounds || bounds.y < 34) return null;
-          const effectiveWidth =
-            col.kind === 'title' && !isFreeTable && task.workId ? bounds.width - 18 : bounds.width;
-          if (!isTextOverflowingCell(fullText, effectiveWidth)) return null;
+          if (!isTextOverflowingCell(fullText, bounds.width)) return null;
           const hostWidth = canvasHostRef.current?.clientWidth ?? 1200;
           const left = Math.max(8, Math.min(bounds.x, hostWidth - 360));
           const top = Math.max(36, bounds.y + bounds.height + 2);
