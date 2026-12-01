@@ -85,6 +85,7 @@ const boardWorldArb: fc.Arbitrary<BoardComputeInput> = fc
               publishStatus: 'unpublished',
               publishedAt: null,
               publishUrl: null,
+              naStageColumnIds: [],
               createdAt: NOW,
               updatedAt: NOW,
             });

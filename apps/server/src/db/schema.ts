@@ -277,6 +277,10 @@ export const works = pgTable(
     publishStatus: publishStatusEnum('publish_status').notNull().default('unpublished'),
     publishedAt: text('published_at'),
     publishUrl: text('publish_url'),
+    naStageColumnIds: jsonb('na_stage_column_ids')
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     createdAt: createdAt(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
   },

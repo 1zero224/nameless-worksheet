@@ -427,6 +427,16 @@ export const updateWorkBodySchema = z
     { error: '至少提供一个要修改的字段' },
   );
 
+export const updateWorkNaStagesBodySchema = z.object({
+  naStageColumnIds: z
+    .array(z.uuid({ error: '工序列 ID 无效' }))
+    .max(50, { error: '不适用工序列数量超出上限' })
+    .transform((ids) => [...new Set(ids)]),
+  overwriteExisting: z.boolean().default(false),
+  restoreRemovedToNotStarted: z.boolean().default(false),
+});
+export type UpdateWorkNaStagesBody = z.input<typeof updateWorkNaStagesBodySchema>;
+
 export const createColumnBodySchema = z.object({
   name: columnNameSchema,
   type: columnTypeSchema,
@@ -558,8 +568,17 @@ export interface Work {
   publishStatus: PublishStatus;
   publishedAt: string | null;
   publishUrl: string | null;
+  naStageColumnIds: string[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface UpdateWorkNaStagesResponse {
+  work: Work;
+  updatedCells: StageCell[];
+  filledCount: number;
+  skippedCount: number;
+  restoredCount: number;
 }
 
 export function getEffectivePublishInfo(

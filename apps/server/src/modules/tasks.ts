@@ -24,7 +24,12 @@ import { AppError, fieldError, notFound, uniqueViolation } from '../errors.js';
 import type { EventBus } from '../realtime/bus.js';
 import { findActiveWorksheet, recordChangeLog } from './change-logs.js';
 import { ascC, parseBody, parseUuidParam, readOriginConnId } from './helpers.js';
-import { toStageCellDto, toTaskDetailDto, toWorkDto } from './worksheets.js';
+import {
+  applyWorkNaStagesToTasks,
+  toStageCellDto,
+  toTaskDetailDto,
+  toWorkDto,
+} from './worksheets.js';
 
 function worksheetSortLockKey(worksheetId: string): bigint {
   const digest = createHash('sha256').update(`ws-sort:${worksheetId}`).digest();
@@ -398,7 +403,21 @@ export function registerTaskRoutes(app: FastifyInstance, deps: { db: Db; bus: Ev
             .returning();
           if (!created) throw new AppError('INTERNAL');
 
-          const dto: TaskDetail = toTaskDetailDto(created, {});
+          const initialStageCells: Record<string, StageCell> = {};
+          if (ws.kind === 'task' && work && work.naStageColumnIds.length > 0) {
+            const { updatedCells } = await applyWorkNaStagesToTasks(tx, {
+              projectId: auth.projectId,
+              worksheetId,
+              taskIds: [created.id],
+              naColumnIds: work.naStageColumnIds,
+              overwriteExisting: false,
+            });
+            for (const cell of updatedCells) {
+              initialStageCells[cell.columnId] = cell;
+            }
+          }
+
+          const dto: TaskDetail = toTaskDetailDto(created, initialStageCells);
 
           await recordChangeLog(tx, {
             projectId: auth.projectId,
@@ -801,6 +820,33 @@ export function registerTaskRoutes(app: FastifyInstance, deps: { db: Db; bus: Ev
                 action: 'task.updated',
               },
             });
+          }
+
+          if (
+            ws.kind === 'task' &&
+            nextWorkId !== existing.workId &&
+            resolvedWork &&
+            resolvedWork.naStageColumnIds.length > 0
+          ) {
+            const { updatedCells } = await applyWorkNaStagesToTasks(tx, {
+              projectId: auth.projectId,
+              worksheetId: existing.worksheetId,
+              taskIds: [existing.id],
+              naColumnIds: resolvedWork.naStageColumnIds,
+              overwriteExisting: false,
+            });
+            for (const cell of updatedCells) {
+              emit({
+                scope: { type: 'worksheet', id: existing.worksheetId },
+                type: 'stage.updated',
+                payload: {
+                  taskId: existing.id,
+                  columnId: cell.columnId,
+                  cell,
+                  actorDisplayName: auth.displayName,
+                },
+              });
+            }
           }
 
           const cells = await loadTaskStageCells(tx, auth.projectId, existing.worksheetId, taskId);

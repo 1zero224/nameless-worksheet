@@ -588,4 +588,220 @@ describe('阶段 2 T4：任务、排序、工序格、冲突检测、并发认�
     expect(body.byStageName['时轴']?.texts['已删外援']).toBeUndefined();
     expect(body.byStageName['翻译']?.users[projectA.admin.id]).toBeUndefined();
   });
+
+  it('PUT /api/worksheets/:worksheetId/works/:workId/na-stages 支持作品级不适用、默认跳过已有内容、新建与移入自动继承及恢复', async () => {
+    const ws = (
+      await env.app.inject({
+        method: 'POST',
+        url: '/api/worksheets',
+        headers: headers(projectA.admin.cookie),
+        payload: { name: '作品级不适用测试表', color: 'indigo', template: 'standard_video' },
+      })
+    ).json();
+    const naWsId = ws.worksheet.id as string;
+    const cols = ws.columns as Array<{ id: string; name: string }>;
+    const timingColId = cols.find((c) => c.name === '时轴')!.id;
+    const proofColId = cols.find((c) => c.name === '校对')!.id;
+    const typesetColId = cols.find((c) => c.name === '嵌字')!.id;
+
+    // 同一作品下建 2 条任务 + 1 条独立任务
+    const tBlank = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${naWsId}/tasks`,
+        headers: headers(projectA.user.cookie),
+        payload: { title: '分段 A（空白）', workName: '无嵌字长视频' },
+      })
+    ).json();
+    const workId = tBlank.workId as string;
+
+    const tOccupied = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${naWsId}/tasks`,
+        headers: headers(projectA.user.cookie),
+        payload: { title: '分段 B（已有内容）', workId },
+      })
+    ).json();
+
+    // 分段 B 的嵌字格已有负责人与备注，默认应被跳过
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${tOccupied.id}/stages/${typesetColId}`,
+      headers: headers(projectA.user.cookie),
+      payload: {
+        assignees: [{ type: 'user', userId: projectA.user.id }],
+        status: 'in_progress',
+        note: '保留这条备注',
+        baseRevision: 0,
+      },
+    });
+
+    // 1. 默认模式设置「嵌字」「校对」为作品级不适用
+    const applyRes = await env.app.inject({
+      method: 'PUT',
+      url: `/api/worksheets/${naWsId}/works/${workId}/na-stages`,
+      headers: headers(projectA.user.cookie),
+      payload: { naStageColumnIds: [typesetColId, proofColId] },
+    });
+    expect(applyRes.statusCode).toBe(200);
+    const applyData = applyRes.json();
+    expect(applyData.work.naStageColumnIds).toEqual([proofColId, typesetColId]);
+    // 分段 A 填 2 格（校对、嵌字），分段 B 填 1 格（校对）、跳过 1 格（嵌字）
+    expect(applyData.filledCount).toBe(3);
+    expect(applyData.skippedCount).toBe(1);
+    expect(applyData.restoredCount).toBe(0);
+
+    // 校验完整工作表数据
+    const full1 = (
+      await env.app.inject({
+        method: 'GET',
+        url: `/api/worksheets/${naWsId}`,
+        headers: headers(projectA.user.cookie, false),
+      })
+    ).json();
+    const tBlankNow = full1.tasks.find((t: { id: string }) => t.id === tBlank.id);
+    const tOccNow = full1.tasks.find((t: { id: string }) => t.id === tOccupied.id);
+    expect(tBlankNow.stageCells[proofColId].status).toBe('na');
+    expect(tBlankNow.stageCells[typesetColId].status).toBe('na');
+    expect(tBlankNow.stageCells[timingColId]).toBeUndefined();
+    expect(tOccNow.stageCells[proofColId].status).toBe('na');
+    expect(tOccNow.stageCells[typesetColId].status).toBe('in_progress');
+    expect(tOccNow.stageCells[typesetColId].note).toBe('保留这条备注');
+
+    // 2. 后续在该作品下新建任务，自动继承不适用工序
+    const tNew = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${naWsId}/tasks`,
+        headers: headers(projectA.user.cookie),
+        payload: { title: '分段 C（后新增）', workId },
+      })
+    ).json();
+    expect(tNew.stageCells[proofColId].status).toBe('na');
+    expect(tNew.stageCells[typesetColId].status).toBe('na');
+    expect(tNew.stageCells[timingColId]).toBeUndefined();
+
+    // 3. 独立任务移入作品时：空白格自动填 na，已有内容的格默认跳过
+    const tStandalone = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${naWsId}/tasks`,
+        headers: headers(projectA.user.cookie),
+        payload: { title: '独立任务转入' },
+      })
+    ).json();
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${tStandalone.id}/stages/${proofColId}`,
+      headers: headers(projectA.user.cookie),
+      payload: {
+        assignees: [{ type: 'text', name: '临时校对' }],
+        status: 'not_started',
+        baseRevision: 0,
+      },
+    });
+    const moveRes = await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${tStandalone.id}`,
+      headers: headers(projectA.user.cookie),
+      payload: {
+        changes: { workId },
+        baseValues: { workId: null },
+      },
+    });
+    expect(moveRes.statusCode).toBe(200);
+    const moved = moveRes.json();
+    expect(moved.stageCells[typesetColId].status).toBe('na');
+    expect(moved.stageCells[proofColId].status).toBe('not_started');
+    expect(moved.stageCells[proofColId].assignees).toEqual([{ type: 'text', name: '临时校对' }]);
+
+    // 4. 单任务例外：允许把分段 C 的嵌字改回进行中
+    const exRes = await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${tNew.id}/stages/${typesetColId}`,
+      headers: headers(projectA.user.cookie),
+      payload: {
+        status: 'in_progress',
+        baseRevision: tNew.stageCells[typesetColId].revision,
+      },
+    });
+    expect(exRes.statusCode).toBe(200);
+    expect(exRes.json().cell.status).toBe('in_progress');
+
+    // 5. 强制覆盖模式：把分段 B 与分段 C 的嵌字也覆盖为 na（同时保留分段 B 的负责人与备注）
+    const overwriteRes = await env.app.inject({
+      method: 'PUT',
+      url: `/api/worksheets/${naWsId}/works/${workId}/na-stages`,
+      headers: headers(projectA.user.cookie),
+      payload: {
+        naStageColumnIds: [proofColId, typesetColId],
+        overwriteExisting: true,
+      },
+    });
+    expect(overwriteRes.statusCode).toBe(200);
+    const owData = overwriteRes.json();
+    expect(owData.skippedCount).toBe(0);
+    // 分段 B（嵌字）、分段 C（嵌字）、独立转入（校对）共 3 格被覆盖
+    expect(owData.filledCount).toBe(3);
+    const occTypeset = owData.updatedCells.find(
+      (c: { taskId: string; columnId: string }) =>
+        c.taskId === tOccupied.id && c.columnId === typesetColId,
+    );
+    expect(occTypeset.status).toBe('na');
+    expect(occTypeset.note).toBe('保留这条备注');
+    expect(occTypeset.assignees).toEqual([{ type: 'user', userId: projectA.user.id }]);
+
+    // 6. 取消勾选「嵌字」并选择恢复空白 na 格：分段 A、C、转入恢复为 not_started，分段 B 因有备注/负责人保持 na
+    const removeRes = await env.app.inject({
+      method: 'PUT',
+      url: `/api/worksheets/${naWsId}/works/${workId}/na-stages`,
+      headers: headers(projectA.user.cookie),
+      payload: {
+        naStageColumnIds: [proofColId],
+        restoreRemovedToNotStarted: true,
+      },
+    });
+    expect(removeRes.statusCode).toBe(200);
+    const rmData = removeRes.json();
+    expect(rmData.work.naStageColumnIds).toEqual([proofColId]);
+    expect(rmData.restoredCount).toBe(3);
+
+    const full2 = (
+      await env.app.inject({
+        method: 'GET',
+        url: `/api/worksheets/${naWsId}`,
+        headers: headers(projectA.user.cookie, false),
+      })
+    ).json();
+    const tOccAfter = full2.tasks.find((t: { id: string }) => t.id === tOccupied.id);
+    const tBlankAfter = full2.tasks.find((t: { id: string }) => t.id === tBlank.id);
+    expect(tOccAfter.stageCells[typesetColId].status).toBe('na');
+    expect(tBlankAfter.stageCells[typesetColId].status).toBe('not_started');
+
+    // 7. 自由表格不支持作品级不适用工序
+    const freeWs = (
+      await env.app.inject({
+        method: 'POST',
+        url: '/api/worksheets',
+        headers: headers(projectA.admin.cookie),
+        payload: { name: '自由表测试', color: 'sky', template: 'free_blank' },
+      })
+    ).json();
+    const freeWork = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${freeWs.worksheet.id}/works`,
+        headers: headers(projectA.user.cookie),
+        payload: { name: '自由表分组' },
+      })
+    ).json();
+    const freeErrRes = await env.app.inject({
+      method: 'PUT',
+      url: `/api/worksheets/${freeWs.worksheet.id}/works/${freeWork.id}/na-stages`,
+      headers: headers(projectA.user.cookie),
+      payload: { naStageColumnIds: [] },
+    });
+    expect(freeErrRes.statusCode).toBe(400);
+  });
 });

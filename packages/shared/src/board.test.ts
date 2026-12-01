@@ -136,6 +136,7 @@ describe('board.ts 看板与我的任务推导（A22/A23/A28）', () => {
     publishStatus: 'unpublished',
     publishedAt: null,
     publishUrl: null,
+    naStageColumnIds: [],
     createdAt: NOW,
     updatedAt: NOW,
   };

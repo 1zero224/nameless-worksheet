@@ -18,6 +18,8 @@ import {
   type TasksReorderedPayload,
   type TaskUpdatedPayload,
   type UngroupWorkResponse,
+  type UpdateWorkNaStagesBody,
+  type UpdateWorkNaStagesResponse,
   type UserListItem,
   type Work,
   type WorksheetFullResponse,
@@ -219,10 +221,28 @@ export function WorksheetDetailPage({
       }
 
       if (ev.type === 'work.updated') {
-        const { work } = ev.payload as WorkUpdatedPayload;
-        queryClient.setQueryData<WorksheetFullResponse>(qKey, (old) =>
-          old ? { ...old, works: old.works.map((w) => (w.id === work.id ? work : w)) } : old,
-        );
+        const { work, updatedCells } = ev.payload as WorkUpdatedPayload;
+        queryClient.setQueryData<WorksheetFullResponse>(qKey, (old) => {
+          if (!old) return old;
+          const nextWorks = old.works.map((w) => (w.id === work.id ? work : w));
+          if (!updatedCells || updatedCells.length === 0) {
+            return { ...old, works: nextWorks };
+          }
+          const byTask = new Map<string, StageCell[]>();
+          for (const cell of updatedCells) {
+            const arr = byTask.get(cell.taskId);
+            if (arr) arr.push(cell);
+            else byTask.set(cell.taskId, [cell]);
+          }
+          const nextTasks = old.tasks.map((t) => {
+            const cells = byTask.get(t.id);
+            if (!cells) return t;
+            const nextStageCells = { ...t.stageCells };
+            for (const c of cells) nextStageCells[c.columnId] = c;
+            return { ...t, stageCells: nextStageCells };
+          });
+          return { ...old, works: nextWorks, tasks: nextTasks };
+        });
         setPendingWorks((prev) => prev.map((w) => (w.id === work.id ? work : w)));
         return;
       }
@@ -773,6 +793,7 @@ export function WorksheetDetailPage({
           publishStatus: 'unpublished' as const,
           publishedAt: null,
           publishUrl: null,
+          naStageColumnIds: [],
           createdAt: '',
           updatedAt: '',
         };
@@ -1154,6 +1175,66 @@ export function WorksheetDetailPage({
     [worksheetId, workMap, queryClient, pushToast],
   );
 
+  const updateWorkNaStages = useCallback(
+    async (
+      targetWorkId: string,
+      body: UpdateWorkNaStagesBody,
+    ): Promise<UpdateWorkNaStagesResponse | undefined> => {
+      if (!worksheetId) return undefined;
+      try {
+        const res = await apiFetch<UpdateWorkNaStagesResponse>(
+          `/api/worksheets/${worksheetId}/works/${targetWorkId}/na-stages`,
+          {
+            method: 'PUT',
+            body,
+          },
+        );
+        queryClient.setQueryData<WorksheetFullResponse>(queryKeys.worksheet(worksheetId), (old) => {
+          if (!old) return old;
+          const nextWorks = old.works.map((w) => (w.id === res.work.id ? res.work : w));
+          if (res.updatedCells.length === 0) {
+            return { ...old, works: nextWorks };
+          }
+          const byTask = new Map<string, StageCell[]>();
+          for (const cell of res.updatedCells) {
+            const arr = byTask.get(cell.taskId);
+            if (arr) arr.push(cell);
+            else byTask.set(cell.taskId, [cell]);
+          }
+          const nextTasks = old.tasks.map((t) => {
+            const cells = byTask.get(t.id);
+            if (!cells) return t;
+            const nextStageCells = { ...t.stageCells };
+            for (const c of cells) nextStageCells[c.columnId] = c;
+            return { ...t, stageCells: nextStageCells };
+          });
+          return { ...old, works: nextWorks, tasks: nextTasks };
+        });
+        setPendingWorks((prev) => prev.map((w) => (w.id === res.work.id ? res.work : w)));
+        void queryClient.invalidateQueries({ queryKey: queryKeys.board });
+        const summaryParts: string[] = [];
+        if (res.filledCount > 0) summaryParts.push(`填充 ${res.filledCount} 格为不适用`);
+        if (res.skippedCount > 0) summaryParts.push(`跳过 ${res.skippedCount} 格已有内容`);
+        if (res.restoredCount > 0) summaryParts.push(`恢复 ${res.restoredCount} 格为未开始`);
+        pushToast({
+          message:
+            summaryParts.length > 0
+              ? `作品「${res.work.name}」不适用工序已更新：${summaryParts.join('，')}`
+              : `作品「${res.work.name}」不适用工序已更新`,
+          variant: 'success',
+        });
+        return res;
+      } catch (err) {
+        pushToast({
+          message: err instanceof ApiError ? err.message : '更新作品级不适用工序失败',
+          variant: 'error',
+        });
+        throw err;
+      }
+    },
+    [worksheetId, queryClient, pushToast],
+  );
+
   const renameWork = useCallback(
     async (targetWorkId: string, newName: string) => {
       await patchWork(targetWorkId, { name: newName });
@@ -1509,6 +1590,7 @@ export function WorksheetDetailPage({
         onSetEditingFocus={setEditingFocus}
         onPatchTask={patchTask}
         onPatchWork={patchWork}
+        onUpdateWorkNaStages={updateWorkNaStages}
         onPatchStage={patchStage}
         onCreateTask={(payload) => createTaskMutation.mutate(payload)}
         onCreateWork={async (name) => {

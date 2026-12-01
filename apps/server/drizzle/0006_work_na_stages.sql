@@ -1,0 +1,1 @@
+ALTER TABLE "works" ADD COLUMN "na_stage_column_ids" jsonb DEFAULT '[]'::jsonb NOT NULL;

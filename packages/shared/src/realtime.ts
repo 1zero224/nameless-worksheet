@@ -146,6 +146,7 @@ export interface WorksheetDeletedPayload {
 
 export interface WorkUpdatedPayload {
   work: Work;
+  updatedCells?: StageCell[];
 }
 
 export interface WorkUngroupedPayload {

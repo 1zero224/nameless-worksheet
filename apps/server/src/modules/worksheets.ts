@@ -10,8 +10,10 @@ import {
   type SystemColumnsConfig,
   type TaskDetail,
   type UngroupWorkResponse,
+  type UpdateWorkNaStagesResponse,
   ungroupWorkBodySchema,
   updateWorkBodySchema,
+  updateWorkNaStagesBodySchema,
   updateWorksheetBodySchema,
   WORKSHEET_TEMPLATES,
   type Work,
@@ -20,7 +22,7 @@ import {
   type WorksheetFullResponse,
   type WorksheetSummary,
 } from '@nw/shared';
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { type Db, schema, type Tx } from '../db/index.js';
 import { withTx } from '../db/tx.js';
@@ -68,9 +70,160 @@ export function toWorkDto(row: typeof schema.works.$inferSelect): Work {
     publishStatus: row.publishStatus,
     publishedAt: row.publishedAt,
     publishUrl: row.publishUrl,
+    naStageColumnIds: row.naStageColumnIds ?? [],
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+
+function isBlankNotStartedCell(cell: typeof schema.stageCells.$inferSelect | undefined): boolean {
+  if (!cell) return true;
+  return cell.status === 'not_started' && (cell.assignees?.length ?? 0) === 0 && cell.note === '';
+}
+
+function isBlankNaCell(cell: typeof schema.stageCells.$inferSelect | undefined): boolean {
+  if (!cell) return false;
+  return cell.status === 'na' && (cell.assignees?.length ?? 0) === 0 && cell.note === '';
+}
+
+/**
+ * 将作品级不适用工序列应用到指定任务集合：
+ * - 默认跳过已有负责人、备注或进行中/已完成的工序格；
+ * - 若 overwriteExisting=true，则将所有非 na 格也置为 na（保留原负责人与备注）。
+ */
+export async function applyWorkNaStagesToTasks(
+  tx: Tx,
+  params: {
+    projectId: string;
+    worksheetId: string;
+    taskIds: string[];
+    naColumnIds: string[];
+    restoreColumnIds?: string[];
+    overwriteExisting?: boolean;
+  },
+): Promise<{
+  updatedCells: StageCell[];
+  filledCount: number;
+  skippedCount: number;
+  restoredCount: number;
+}> {
+  const {
+    projectId,
+    worksheetId,
+    taskIds,
+    naColumnIds,
+    restoreColumnIds = [],
+    overwriteExisting = false,
+  } = params;
+  const targetColIds = [...new Set([...naColumnIds, ...restoreColumnIds])];
+  if (taskIds.length === 0 || targetColIds.length === 0) {
+    return { updatedCells: [], filledCount: 0, skippedCount: 0, restoredCount: 0 };
+  }
+
+  // 仅操作当前工作表内有效且未删除的工序列
+  const activeStageCols = await tx
+    .select({ id: schema.columnConfigs.id })
+    .from(schema.columnConfigs)
+    .where(
+      and(
+        eq(schema.columnConfigs.projectId, projectId),
+        eq(schema.columnConfigs.worksheetId, worksheetId),
+        eq(schema.columnConfigs.type, 'stage'),
+        isNull(schema.columnConfigs.deletedAt),
+        inArray(schema.columnConfigs.id, targetColIds),
+      ),
+    );
+  const activeSet = new Set(activeStageCols.map((c) => c.id));
+  const validNaColIds = naColumnIds.filter((id) => activeSet.has(id));
+  const validRestoreColIds = restoreColumnIds.filter((id) => activeSet.has(id));
+  const validAllColIds = [...new Set([...validNaColIds, ...validRestoreColIds])];
+  if (validAllColIds.length === 0) {
+    return { updatedCells: [], filledCount: 0, skippedCount: 0, restoredCount: 0 };
+  }
+
+  const existingCells = await tx
+    .select()
+    .from(schema.stageCells)
+    .where(
+      and(
+        eq(schema.stageCells.projectId, projectId),
+        eq(schema.stageCells.worksheetId, worksheetId),
+        inArray(schema.stageCells.taskId, taskIds),
+        inArray(schema.stageCells.columnId, validAllColIds),
+      ),
+    );
+  const existingMap = new Map<string, typeof schema.stageCells.$inferSelect>();
+  for (const cell of existingCells) {
+    existingMap.set(`${cell.taskId}:${cell.columnId}`, cell);
+  }
+
+  const now = new Date();
+  const updatedCells: StageCell[] = [];
+  let filledCount = 0;
+  let skippedCount = 0;
+  let restoredCount = 0;
+
+  for (const taskId of taskIds) {
+    for (const columnId of validNaColIds) {
+      const existing = existingMap.get(`${taskId}:${columnId}`);
+      if (existing?.status === 'na') continue;
+      if (!overwriteExisting && !isBlankNotStartedCell(existing)) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const nextRevision = (existing?.revision ?? 0) + 1;
+      const nextAssignees = existing?.assignees ?? [];
+      const nextNote = existing?.note ?? '';
+      const [saved] = await tx
+        .insert(schema.stageCells)
+        .values({
+          projectId,
+          worksheetId,
+          taskId,
+          columnId,
+          assignees: nextAssignees,
+          status: 'na',
+          note: nextNote,
+          revision: nextRevision,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: [schema.stageCells.taskId, schema.stageCells.columnId],
+          set: {
+            status: 'na',
+            revision: nextRevision,
+            updatedAt: now,
+          },
+        })
+        .returning();
+      if (saved) {
+        updatedCells.push(toStageCellDto(saved));
+        filledCount += 1;
+      }
+    }
+
+    for (const columnId of validRestoreColIds) {
+      const existing = existingMap.get(`${taskId}:${columnId}`);
+      if (!isBlankNaCell(existing) || !existing) continue;
+      const nextRevision = existing.revision + 1;
+      const [saved] = await tx
+        .update(schema.stageCells)
+        .set({
+          status: 'not_started',
+          revision: nextRevision,
+          updatedAt: now,
+        })
+        .where(eq(schema.stageCells.id, existing.id))
+        .returning();
+      if (saved) {
+        updatedCells.push(toStageCellDto(saved));
+        restoredCount += 1;
+      }
+    }
+  }
+
+  return { updatedCells, filledCount, skippedCount, restoredCount };
 }
 
 export function toStageCellDto(row: typeof schema.stageCells.$inferSelect): StageCell {
@@ -892,6 +1045,179 @@ export function registerWorksheetRoutes(
         }
         throw err;
       }
+    },
+  );
+
+  // PUT /api/worksheets/:worksheetId/works/:workId/na-stages
+  app.put<{ Params: { worksheetId: string; workId: string } }>(
+    '/api/worksheets/:worksheetId/works/:workId/na-stages',
+    { config: { access: 'authenticated' } },
+    async (request): Promise<UpdateWorkNaStagesResponse> => {
+      const auth = request.auth!;
+      const worksheetId = parseUuidParam(request.params.worksheetId);
+      const workId = parseUuidParam(request.params.workId);
+      const body = parseBody(updateWorkNaStagesBodySchema, request.body);
+      const originConnId = readOriginConnId(request);
+
+      const { result } = await withTx(
+        db,
+        bus,
+        { projectId: auth.projectId, userId: auth.userId, originConnId },
+        async ({ tx, emit }): Promise<UpdateWorkNaStagesResponse> => {
+          const ws = await findActiveWorksheet(tx, auth.projectId, worksheetId);
+          if (!ws) throw notFound();
+          if (ws.kind !== 'task') {
+            throw new AppError('VALIDATION_FAILED', '自由表格不支持设置作品级不适用工序');
+          }
+
+          const [existing] = await tx
+            .select()
+            .from(schema.works)
+            .where(
+              and(
+                eq(schema.works.projectId, auth.projectId),
+                eq(schema.works.worksheetId, worksheetId),
+                eq(schema.works.id, workId),
+              ),
+            )
+            .for('update')
+            .limit(1);
+          if (!existing) throw notFound();
+
+          const activeStageCols = await tx
+            .select({ id: schema.columnConfigs.id, name: schema.columnConfigs.name })
+            .from(schema.columnConfigs)
+            .where(
+              and(
+                eq(schema.columnConfigs.projectId, auth.projectId),
+                eq(schema.columnConfigs.worksheetId, worksheetId),
+                eq(schema.columnConfigs.type, 'stage'),
+                isNull(schema.columnConfigs.deletedAt),
+              ),
+            )
+            .orderBy(ascC(schema.columnConfigs.sortOrder), asc(schema.columnConfigs.id));
+
+          const activeStageMap = new Map(activeStageCols.map((c) => [c.id, c.name]));
+          for (const colId of body.naStageColumnIds) {
+            if (!activeStageMap.has(colId)) {
+              throw new AppError('VALIDATION_FAILED', '所选工序列不存在或已删除');
+            }
+          }
+
+          // 按当前列顺序规整存储，避免顺序抖动导致无意义变更
+          const nextNaSet = new Set(body.naStageColumnIds);
+          const nextNaStageColumnIds = activeStageCols
+            .map((c) => c.id)
+            .filter((id) => nextNaSet.has(id));
+
+          const prevNaStageColumnIds = (existing.naStageColumnIds ?? []).filter((id) =>
+            activeStageMap.has(id),
+          );
+          const removedIds = prevNaStageColumnIds.filter((id) => !nextNaSet.has(id));
+          const configChanged =
+            JSON.stringify(prevNaStageColumnIds) !== JSON.stringify(nextNaStageColumnIds);
+
+          // 锁住该作品下所有未删除任务，防止与单格编辑并发冲突
+          const workTasks = await tx
+            .select({ id: schema.tasks.id })
+            .from(schema.tasks)
+            .where(
+              and(
+                eq(schema.tasks.projectId, auth.projectId),
+                eq(schema.tasks.worksheetId, worksheetId),
+                eq(schema.tasks.workId, workId),
+                isNull(schema.tasks.deletedAt),
+              ),
+            )
+            .for('update');
+          const taskIds = workTasks.map((t) => t.id);
+
+          const { updatedCells, filledCount, skippedCount, restoredCount } =
+            await applyWorkNaStagesToTasks(tx, {
+              projectId: auth.projectId,
+              worksheetId,
+              taskIds,
+              naColumnIds: nextNaStageColumnIds,
+              restoreColumnIds: body.restoreRemovedToNotStarted ? removedIds : [],
+              overwriteExisting: body.overwriteExisting,
+            });
+
+          const [updated] = configChanged
+            ? await tx
+                .update(schema.works)
+                .set({
+                  naStageColumnIds: nextNaStageColumnIds,
+                  updatedAt: new Date(),
+                })
+                .where(
+                  and(
+                    eq(schema.works.projectId, auth.projectId),
+                    eq(schema.works.worksheetId, worksheetId),
+                    eq(schema.works.id, workId),
+                  ),
+                )
+                .returning()
+            : [existing];
+          if (!updated) throw notFound();
+
+          const dto = toWorkDto(updated);
+
+          if (configChanged || updatedCells.length > 0) {
+            const naNames = nextNaStageColumnIds
+              .map((id) => activeStageMap.get(id))
+              .filter((n): n is string => Boolean(n));
+            const detailParts: string[] = [];
+            if (filledCount > 0) detailParts.push(`填充 ${filledCount} 格`);
+            if (skippedCount > 0) detailParts.push(`跳过 ${skippedCount} 格已有内容`);
+            if (restoredCount > 0) detailParts.push(`恢复 ${restoredCount} 格为未开始`);
+            const detailSuffix = detailParts.length > 0 ? `（${detailParts.join('，')}）` : '';
+
+            await recordChangeLog(tx, {
+              projectId: auth.projectId,
+              worksheetId,
+              taskId: null,
+              actorUserId: auth.userId,
+              action: 'work.updated',
+              summary:
+                naNames.length > 0
+                  ? `更新了作品「${updated.name}」的不适用工序：${naNames.join('、')}${detailSuffix}`
+                  : `清空了作品「${updated.name}」的不适用工序${detailSuffix}`,
+              changes: {
+                workId: updated.id,
+                workName: updated.name,
+                naStageColumnIds: nextNaStageColumnIds,
+                naStageNames: naNames,
+                overwriteExisting: body.overwriteExisting,
+                restoreRemovedToNotStarted: body.restoreRemovedToNotStarted,
+                filledCount,
+                skippedCount,
+                restoredCount,
+              },
+            });
+
+            emit({
+              scope: { type: 'worksheet', id: worksheetId },
+              type: 'work.updated',
+              payload: { work: dto, updatedCells },
+            });
+            emit({
+              scope: { type: 'project', id: auth.projectId },
+              type: 'board.task_changed',
+              payload: { worksheetId, action: 'work.na_stages_updated' },
+            });
+          }
+
+          return {
+            work: dto,
+            updatedCells,
+            filledCount,
+            skippedCount,
+            restoredCount,
+          };
+        },
+      );
+
+      return result;
     },
   );
 
