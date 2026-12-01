@@ -320,7 +320,7 @@ const checkIsRowHeader = (props: ICheckRegionProps): IRegionData | null => {
   const linearRow = props.getLinearRow(rowIndex);
 
   if (linearRow.type === LinearRowType.Group) {
-    if (linearRow.id.startsWith('__spacer__')) return null;
+    if (linearRow.id.startsWith('__')) return null;
     return { ...BLANK_REGION_DATA, type: RegionType.RowGroupControl };
   }
 
@@ -370,7 +370,7 @@ const checkIsRowGroupHeader = (props: ICheckRegionProps): IRegionData | null => 
 
   const linearRow = getLinearRow(rowIndex);
 
-  if (linearRow.type !== LinearRowType.Group || linearRow.id.startsWith('__spacer__')) return null;
+  if (linearRow.type !== LinearRowType.Group || linearRow.id.startsWith('__')) return null;
 
   const columnWidth = coordInstance.getColumnWidth(columnIndex);
   const columnOffsetX = coordInstance.getColumnRelativeOffset(columnIndex, scrollLeft);

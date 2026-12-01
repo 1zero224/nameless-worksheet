@@ -506,7 +506,13 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
           return;
         }
 
-        rowHeightMap[totalIndex] = id.startsWith('__spacer__') ? 14 : groupHeaderHeight;
+        rowHeightMap[totalIndex] = id.startsWith('__spacer__')
+          ? 14
+          : id === '__published_toggle_row__' || id === '__shelved_toggle_row__'
+            ? 34
+            : id === '__quick_add_row__'
+              ? 38
+              : groupHeaderHeight;
         linearRows.push({
           id,
           type: LinearRowType.Group,

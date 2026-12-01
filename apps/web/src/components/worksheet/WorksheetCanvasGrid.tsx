@@ -298,7 +298,7 @@ function CanvasWorkBannerOverlay({
       data-work-banner={work.id}
       style={{ top, height }}
       className={cn(
-        'pointer-events-auto absolute inset-x-0 flex items-center justify-start gap-2 border-y border-indigo-200/70 bg-[#F4F6FF] px-2.5',
+        'pointer-events-auto absolute inset-x-0 flex items-center justify-start gap-2 border-y border-indigo-200/70 bg-[#F4F6FF] pl-2.5 pr-5',
         renaming ? 'z-30 overflow-visible' : 'z-10 overflow-hidden',
       )}
     >
@@ -1746,18 +1746,25 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     [columnDefs, isFreeTable],
   );
 
-  const hasCollapsedToggleBar = !isFreeTable && (totalPublishedCount > 0 || totalShelvedCount > 0);
+  const showPublishedRow = !isFreeTable && totalPublishedCount > 0;
+  const showShelvedRow = !isFreeTable && totalShelvedCount > 0;
 
-  // 原生 LinearRowType.Group 分组点（表头正下方可插入已发布/已搁置折叠开关行，作品块上下自动插 14px 纯白呼吸间距）
-  const groupPoints = useMemo<IGroupPoint[] | null>(() => {
-    const hasWorkBlocks = displayBlocks.some((b) => b.kind === 'work');
-    if (!hasWorkBlocks && !hasCollapsedToggleBar) return null;
-
+  // 原生 LinearRowType.Group 行序列：已发布/已搁置各自独立占一行 + 作品横幅与 14px 呼吸间距 + 表格末尾原生新增行
+  const groupPoints = useMemo<IGroupPoint[]>(() => {
     const pts: IGroupPoint[] = [];
-    if (hasCollapsedToggleBar) {
+    if (showPublishedRow) {
       pts.push({
         type: LinearRowType.Group,
-        id: '__collapsed_toggle_bar__',
+        id: '__published_toggle_row__',
+        depth: 0,
+        value: null,
+        isCollapsed: false,
+      });
+    }
+    if (showShelvedRow) {
+      pts.push({
+        type: LinearRowType.Group,
+        id: '__shelved_toggle_row__',
         depth: 0,
         value: null,
         isCollapsed: false,
@@ -1803,8 +1810,15 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         }
       }
     }
+    pts.push({
+      type: LinearRowType.Group,
+      id: '__quick_add_row__',
+      depth: 0,
+      value: null,
+      isCollapsed: false,
+    });
     return pts;
-  }, [displayBlocks, collapsedWorkIds, hasCollapsedToggleBar]);
+  }, [displayBlocks, collapsedWorkIds, showPublishedRow, showShelvedRow]);
 
   const groupCollection = useMemo(
     () =>
@@ -2291,7 +2305,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
   ]);
 
   // 同步 groupPoints / scroll 变化时重绘浮层坐标（useLayoutEffect 确保与子组件 Grid 同帧对齐）
-  const layoutKey = `${groupPoints?.length ?? 0}:${visualActiveTasks.length}:${columnDefs.length}:${collapsedWorkIds.size}`;
+  const layoutKey = `${groupPoints.length}:${visualActiveTasks.length}:${columnDefs.length}:${collapsedWorkIds.size}:${showPublishedRow ? 1 : 0}:${showShelvedRow ? 1 : 0}`;
   useLayoutEffect(() => {
     void layoutKey;
     setLayoutTick((t) => t + 1);
@@ -2366,15 +2380,10 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     return map;
   }, [displayBlocks]);
 
-  // 读取当前帧的分组头坐标与表格底部坐标（随滚动实时更新）
+  // 读取当前帧的原生横幅与新增行坐标（随滚动实时更新）
   const groupHeadersLayout = useMemo(() => {
     void layoutTick;
     return gridRef.current?.getGroupHeadersLayout() ?? [];
-  }, [layoutTick]);
-
-  const contentBottomY = useMemo(() => {
-    void layoutTick;
-    return gridRef.current?.getContentBottomY() ?? 34;
   }, [layoutTick]);
 
   // 计算可见远端协作者浮标坐标
@@ -2659,6 +2668,138 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     };
   }, [columnDefs, visualActiveTasks]);
 
+  const renderPublishedToggleButton = () => (
+    <button
+      type="button"
+      aria-expanded={publishedExpanded}
+      onClick={() => onTogglePublished?.()}
+      className="flex h-full w-full items-center justify-between gap-2 pl-3 pr-5 text-left text-xs font-medium text-emerald-900 transition-colors hover:bg-[#ECFDF5] cursor-pointer"
+    >
+      <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+        {publishedExpanded ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+        )}
+        <span className="truncate">已发布（{publishedCount} 条）</span>
+      </span>
+      <span className="shrink-0 text-[11px] font-normal text-emerald-700/80">
+        {publishedExpanded ? '收起隐藏' : '展开显示'}
+      </span>
+    </button>
+  );
+
+  const renderShelvedToggleButton = () => (
+    <button
+      type="button"
+      aria-expanded={shelvedExpanded}
+      onClick={() => onToggleShelved?.()}
+      className="flex h-full w-full items-center justify-between gap-2 pl-3 pr-5 text-left text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-200/60 cursor-pointer"
+    >
+      <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+        {shelvedExpanded ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+        )}
+        <span className="truncate">已搁置（{shelvedCount} 条）</span>
+      </span>
+      <span className="shrink-0 text-[11px] font-normal text-zinc-500">
+        {shelvedExpanded ? '收起隐藏' : '展开显示'}
+      </span>
+    </button>
+  );
+
+  const renderQuickAddInner = () => (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            data-testid="quick-add-mode-trigger"
+            aria-label="切换新增类型"
+            className={cn(
+              'mr-2 inline-flex h-7 shrink-0 items-center gap-1 rounded-[2px] border-r border-black/[0.08] pr-2.5 pl-1 text-xs font-medium transition-colors cursor-pointer',
+              createMode === 'work'
+                ? 'text-indigo-700 hover:bg-indigo-50/70'
+                : 'text-zinc-600 hover:bg-black/[0.04] hover:text-zinc-950',
+            )}
+          >
+            {createMode === 'work' ? (
+              <FolderPlus className="h-3.5 w-3.5 text-indigo-600" strokeWidth={1.75} />
+            ) : (
+              <ListPlus className="h-3.5 w-3.5 text-zinc-500" strokeWidth={1.75} />
+            )}
+            <span>{createMode === 'work' ? '作品' : isFreeTable ? '行' : '任务'}</span>
+            <ChevronDown className="h-3 w-3 opacity-60" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="min-w-[144px]">
+          <DropdownMenuItem
+            onSelect={() => {
+              setCreateMode('task');
+              requestAnimationFrame(() => quickAddInputRef.current?.focus());
+            }}
+          >
+            <ListPlus className="h-3.5 w-3.5 text-zinc-500" />
+            <span>{isFreeTable ? '新增行' : '新增任务'}</span>
+            {createMode === 'task' && <Check className="ml-auto h-3.5 w-3.5 text-zinc-900" />}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              setCreateMode('work');
+              requestAnimationFrame(() => quickAddInputRef.current?.focus());
+            }}
+          >
+            <FolderPlus className="h-3.5 w-3.5 text-indigo-600" />
+            <span>新增作品</span>
+            {createMode === 'work' && <Check className="ml-auto h-3.5 w-3.5 text-indigo-600" />}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <form
+        onSubmit={(e) => void handleQuickAdd(e)}
+        className="flex h-full min-w-0 flex-1 items-center gap-2"
+      >
+        <input
+          ref={quickAddInputRef}
+          id="worksheet-quick-add-input"
+          value={quickAddTitle}
+          onChange={(e) => setQuickAddTitle(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && e.nativeEvent.isComposing) {
+              e.preventDefault();
+            }
+          }}
+          placeholder={
+            createMode === 'work'
+              ? '新增作品大标题（输入作品名，回车创建并添加分段）'
+              : isFreeTable
+                ? '新增一行（输入首列内容，回车连续添加）'
+                : '新增任务（输入标题，回车连续添加）'
+          }
+          aria-label={
+            createMode === 'work' ? '新作品名称' : isFreeTable ? '新建行首列内容' : '新建任务标题'
+          }
+          maxLength={createMode === 'work' ? 80 : 200}
+          className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-zinc-950 placeholder:text-zinc-400 focus:outline-none"
+        />
+        {quickAddTitle.trim() && (
+          <Button
+            type="submit"
+            size="sm"
+            variant="secondary"
+            className="h-6 shrink-0 whitespace-nowrap px-2 text-xs"
+            disabled={createMode === 'work' ? createWorkPending : createTaskPending}
+          >
+            {createMode === 'work' ? '创建作品' : '添加'}
+          </Button>
+        )}
+      </form>
+    </>
+  );
+
   return (
     <div
       data-testid="worksheet-main-table"
@@ -2685,162 +2826,33 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
                 </div>
               ))}
             </div>
-            {hasCollapsedToggleBar && (
-              <div className="flex h-[32px] items-stretch divide-x divide-black/[0.08] border-b border-black/[0.08]">
-                {totalPublishedCount > 0 && (
-                  <div
-                    data-testid="published-section"
-                    className={cn(
-                      'min-w-0 flex-1 transition-colors',
-                      publishedExpanded ? 'bg-[#ECFDF5]' : 'bg-[#ECFDF5]/60',
-                    )}
-                  >
-                    <button
-                      type="button"
-                      aria-expanded={publishedExpanded}
-                      onClick={() => onTogglePublished?.()}
-                      className="flex h-full w-full items-center justify-between gap-2 px-3 text-left text-xs font-medium text-emerald-900 transition-colors hover:bg-[#ECFDF5] cursor-pointer"
-                    >
-                      <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                        {publishedExpanded ? (
-                          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                        )}
-                        <span className="truncate">已发布（{publishedCount} 条）</span>
-                      </span>
-                      <span className="shrink-0 text-[11px] font-normal text-emerald-700/80">
-                        {publishedExpanded ? '收起隐藏' : '展开显示'}
-                      </span>
-                    </button>
-                  </div>
+            {showPublishedRow && (
+              <div
+                data-testid="published-section"
+                className={cn(
+                  'h-[34px] border-b border-black/[0.08] transition-colors',
+                  publishedExpanded ? 'bg-[#ECFDF5]' : 'bg-[#ECFDF5]/60',
                 )}
-                {totalShelvedCount > 0 && (
-                  <div
-                    data-testid="shelved-section"
-                    className={cn(
-                      'min-w-0 flex-1 transition-colors',
-                      shelvedExpanded ? 'bg-zinc-200/70' : 'bg-zinc-100/80',
-                    )}
-                  >
-                    <button
-                      type="button"
-                      aria-expanded={shelvedExpanded}
-                      onClick={() => onToggleShelved?.()}
-                      className="flex h-full w-full items-center justify-between gap-2 px-3 text-left text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-200/60 cursor-pointer"
-                    >
-                      <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                        {shelvedExpanded ? (
-                          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                        )}
-                        <span className="truncate">已搁置（{shelvedCount} 条）</span>
-                      </span>
-                      <span className="shrink-0 text-[11px] font-normal text-zinc-500">
-                        {shelvedExpanded ? '收起隐藏' : '展开显示'}
-                      </span>
-                    </button>
-                  </div>
+              >
+                {renderPublishedToggleButton()}
+              </div>
+            )}
+            {showShelvedRow && (
+              <div
+                data-testid="shelved-section"
+                className={cn(
+                  'h-[34px] border-b border-black/[0.08] transition-colors',
+                  shelvedExpanded ? 'bg-zinc-200/70' : 'bg-zinc-100/80',
                 )}
+              >
+                {renderShelvedToggleButton()}
               </div>
             )}
             <div
               data-testid="inline-quick-add-row"
-              className="flex h-10 items-center border-b border-black/[0.08] bg-[#fafafa]/80 px-2.5 transition-colors focus-within:bg-white"
+              className="flex h-[38px] items-center border-b border-black/[0.08] bg-[#fafafa]/90 pl-2.5 pr-5 transition-colors focus-within:bg-white"
             >
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    data-testid="quick-add-mode-trigger"
-                    aria-label="切换新增类型"
-                    className={cn(
-                      'mr-2 inline-flex h-7 shrink-0 items-center gap-1 rounded-[2px] border-r border-black/[0.08] pr-2.5 pl-1 text-xs font-medium transition-colors cursor-pointer',
-                      createMode === 'work'
-                        ? 'text-indigo-700 hover:bg-indigo-50/70'
-                        : 'text-zinc-600 hover:bg-black/[0.04] hover:text-zinc-950',
-                    )}
-                  >
-                    {createMode === 'work' ? (
-                      <FolderPlus className="h-3.5 w-3.5 text-indigo-600" strokeWidth={1.75} />
-                    ) : (
-                      <ListPlus className="h-3.5 w-3.5 text-zinc-500" strokeWidth={1.75} />
-                    )}
-                    <span>{createMode === 'work' ? '作品' : isFreeTable ? '行' : '任务'}</span>
-                    <ChevronDown className="h-3 w-3 opacity-60" />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="min-w-[144px]">
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      setCreateMode('task');
-                      requestAnimationFrame(() => quickAddInputRef.current?.focus());
-                    }}
-                  >
-                    <ListPlus className="h-3.5 w-3.5 text-zinc-500" />
-                    <span>{isFreeTable ? '新增行' : '新增任务'}</span>
-                    {createMode === 'task' && (
-                      <Check className="ml-auto h-3.5 w-3.5 text-zinc-900" />
-                    )}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      setCreateMode('work');
-                      requestAnimationFrame(() => quickAddInputRef.current?.focus());
-                    }}
-                  >
-                    <FolderPlus className="h-3.5 w-3.5 text-indigo-600" />
-                    <span>新增作品</span>
-                    {createMode === 'work' && (
-                      <Check className="ml-auto h-3.5 w-3.5 text-indigo-600" />
-                    )}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <form
-                onSubmit={(e) => void handleQuickAdd(e)}
-                className="flex h-full min-w-0 flex-1 items-center gap-2"
-              >
-                <input
-                  ref={quickAddInputRef}
-                  id="worksheet-quick-add-input"
-                  value={quickAddTitle}
-                  onChange={(e) => setQuickAddTitle(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                    }
-                  }}
-                  placeholder={
-                    createMode === 'work'
-                      ? '新增作品大标题（输入作品名，回车创建并添加分段）'
-                      : isFreeTable
-                        ? '新增一行（输入首列内容，回车连续添加）'
-                        : '新增任务（输入标题，回车连续添加）'
-                  }
-                  aria-label={
-                    createMode === 'work'
-                      ? '新作品名称'
-                      : isFreeTable
-                        ? '新建行首列内容'
-                        : '新建任务标题'
-                  }
-                  maxLength={createMode === 'work' ? 80 : 200}
-                  className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-zinc-950 placeholder:text-zinc-400 focus:outline-none"
-                />
-                {quickAddTitle.trim() && (
-                  <Button
-                    type="submit"
-                    size="sm"
-                    variant="secondary"
-                    className="h-6 shrink-0 whitespace-nowrap px-2 text-xs"
-                    disabled={createMode === 'work' ? createWorkPending : createTaskPending}
-                  >
-                    {createMode === 'work' ? '创建作品' : '添加'}
-                  </Button>
-                )}
-              </form>
+              {renderQuickAddInner()}
             </div>
             <div className="px-4 py-10 text-center text-xs text-zinc-400">
               {isFilteredOrSorted
@@ -2867,7 +2879,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
             rowCount={visualActiveTasks.length}
             rowHeight={36}
             columnHeaderHeight={34}
-            scrollBufferY={76}
+            scrollBufferY={48}
             freezeColumnCount={isNarrow || columnDefs.length === 0 ? 0 : 1}
             isTouchDevice={isNarrow}
             isMultiSelectionEnable={false}
@@ -2926,118 +2938,108 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
           />
         )}
 
-        {/* 原生 LinearRowType.Group 折叠开关行与作品大标题横幅精确对齐浮层（右侧预留 16px 避免遮挡纵向滚动条） */}
-        <div className="pointer-events-none absolute left-0 right-4 top-[34px] bottom-0 overflow-hidden">
-          {groupHeadersLayout.map((hdr) => {
-            const relativeTop = hdr.y - 34;
-            const isOffscreen = relativeTop < -hdr.height || relativeTop > 2400;
+        {/* 表格原生行浮层（z-10 严格位于 InfiniteScroller z-20 滚动条之下，已发布/已搁置/作品横幅/末尾新增行与网格一体滚动） */}
+        {displayBlocks.length > 0 && columnDefs.length > 0 && (
+          <div className="pointer-events-none absolute inset-x-0 top-[34px] bottom-0 z-10 overflow-hidden">
+            {groupHeadersLayout.map((hdr) => {
+              const relativeTop = hdr.y - 34;
+              const isOffscreen = relativeTop < -hdr.height || relativeTop > 2400;
 
-            if (hdr.id === '__collapsed_toggle_bar__' && hasCollapsedToggleBar) {
+              if (hdr.id === '__published_toggle_row__' && showPublishedRow) {
+                return (
+                  <div
+                    key="__published_toggle_row__"
+                    data-testid="published-section"
+                    style={{
+                      top: relativeTop,
+                      height: hdr.height,
+                      visibility: isOffscreen ? 'hidden' : 'visible',
+                      pointerEvents: isOffscreen ? 'none' : undefined,
+                    }}
+                    className={cn(
+                      'pointer-events-auto absolute inset-x-0 z-10 border-b border-black/[0.08] transition-colors',
+                      publishedExpanded ? 'bg-[#ECFDF5]' : 'bg-[#ECFDF5]/60',
+                    )}
+                  >
+                    {renderPublishedToggleButton()}
+                  </div>
+                );
+              }
+
+              if (hdr.id === '__shelved_toggle_row__' && showShelvedRow) {
+                return (
+                  <div
+                    key="__shelved_toggle_row__"
+                    data-testid="shelved-section"
+                    style={{
+                      top: relativeTop,
+                      height: hdr.height,
+                      visibility: isOffscreen ? 'hidden' : 'visible',
+                      pointerEvents: isOffscreen ? 'none' : undefined,
+                    }}
+                    className={cn(
+                      'pointer-events-auto absolute inset-x-0 z-10 border-b border-black/[0.08] transition-colors',
+                      shelvedExpanded ? 'bg-zinc-200/70' : 'bg-zinc-100/80',
+                    )}
+                  >
+                    {renderShelvedToggleButton()}
+                  </div>
+                );
+              }
+
+              if (hdr.id === '__quick_add_row__') {
+                return (
+                  <div
+                    key="__quick_add_row__"
+                    data-testid="inline-quick-add-row"
+                    style={{
+                      top: relativeTop,
+                      height: hdr.height,
+                      visibility: isOffscreen ? 'hidden' : 'visible',
+                      pointerEvents: isOffscreen ? 'none' : undefined,
+                    }}
+                    className="pointer-events-auto absolute inset-x-0 z-10 flex items-center border-b border-black/[0.08] bg-[#fafafa]/90 pl-2.5 pr-5 transition-colors focus-within:bg-white"
+                  >
+                    {renderQuickAddInner()}
+                  </div>
+                );
+              }
+
+              const block = workBlockById.get(hdr.id);
+              if (!block) return null;
+              const doneCount = block.tasks.filter((t) => isTaskAllStagesDone(t, stageCols)).length;
               return (
                 <div
-                  key="__collapsed_toggle_bar__"
+                  key={block.work.id}
                   style={{
-                    top: relativeTop,
-                    height: hdr.height,
                     visibility: isOffscreen ? 'hidden' : 'visible',
                     pointerEvents: isOffscreen ? 'none' : undefined,
                   }}
-                  className="pointer-events-auto absolute inset-x-0 z-10 flex items-stretch divide-x divide-black/[0.08] border-b border-black/[0.08] bg-white"
                 >
-                  {totalPublishedCount > 0 && (
-                    <div
-                      data-testid="published-section"
-                      className={cn(
-                        'min-w-0 flex-1 transition-colors',
-                        publishedExpanded ? 'bg-[#ECFDF5]' : 'bg-[#ECFDF5]/60',
-                      )}
-                    >
-                      <button
-                        type="button"
-                        aria-expanded={publishedExpanded}
-                        onClick={() => onTogglePublished?.()}
-                        className="flex h-full w-full items-center justify-between gap-2 px-3 text-left text-xs font-medium text-emerald-900 transition-colors hover:bg-[#ECFDF5] cursor-pointer"
-                      >
-                        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                          {publishedExpanded ? (
-                            <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                          ) : (
-                            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                          )}
-                          <span className="truncate">已发布（{publishedCount} 条）</span>
-                        </span>
-                        <span className="shrink-0 text-[11px] font-normal text-emerald-700/80">
-                          {publishedExpanded ? '收起隐藏' : '展开显示'}
-                        </span>
-                      </button>
-                    </div>
-                  )}
-                  {totalShelvedCount > 0 && (
-                    <div
-                      data-testid="shelved-section"
-                      className={cn(
-                        'min-w-0 flex-1 transition-colors',
-                        shelvedExpanded ? 'bg-zinc-200/70' : 'bg-zinc-100/80',
-                      )}
-                    >
-                      <button
-                        type="button"
-                        aria-expanded={shelvedExpanded}
-                        onClick={() => onToggleShelved?.()}
-                        className="flex h-full w-full items-center justify-between gap-2 px-3 text-left text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-200/60 cursor-pointer"
-                      >
-                        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                          {shelvedExpanded ? (
-                            <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                          ) : (
-                            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                          )}
-                          <span className="truncate">已搁置（{shelvedCount} 条）</span>
-                        </span>
-                        <span className="shrink-0 text-[11px] font-normal text-zinc-500">
-                          {shelvedExpanded ? '收起隐藏' : '展开显示'}
-                        </span>
-                      </button>
-                    </div>
-                  )}
+                  <CanvasWorkBannerOverlay
+                    worksheetId={worksheet.id}
+                    worksheetName={worksheet.name}
+                    work={block.work}
+                    capsules={artifactSummary.workCapsules[block.work.id] ?? []}
+                    top={relativeTop}
+                    height={hdr.height}
+                    taskCount={block.tasks.length}
+                    doneCount={doneCount}
+                    hasStages={stageCols.length > 0}
+                    isFreeTable={isFreeTable}
+                    collapsed={collapsedWorkIds.has(block.work.id)}
+                    isEmptyPending={block.isEmptyPending}
+                    onToggleCollapse={() => onToggleWorkCollapsed(block.work.id)}
+                    onRename={(nextName) => onRenameWork(block.work.id, nextName)}
+                    onPatchPublish={(patch) => onPatchWork(block.work.id, patch)}
+                    onAddSegment={() => onOpenAddSegment(block.work.id)}
+                    onUngroup={() => onUngroupWork(block)}
+                  />
                 </div>
               );
-            }
-
-            const block = workBlockById.get(hdr.id);
-            if (!block) return null;
-            const doneCount = block.tasks.filter((t) => isTaskAllStagesDone(t, stageCols)).length;
-            return (
-              <div
-                key={block.work.id}
-                style={{
-                  visibility: isOffscreen ? 'hidden' : 'visible',
-                  pointerEvents: isOffscreen ? 'none' : undefined,
-                }}
-              >
-                <CanvasWorkBannerOverlay
-                  worksheetId={worksheet.id}
-                  worksheetName={worksheet.name}
-                  work={block.work}
-                  capsules={artifactSummary.workCapsules[block.work.id] ?? []}
-                  top={relativeTop}
-                  height={hdr.height}
-                  taskCount={block.tasks.length}
-                  doneCount={doneCount}
-                  hasStages={stageCols.length > 0}
-                  isFreeTable={isFreeTable}
-                  collapsed={collapsedWorkIds.has(block.work.id)}
-                  isEmptyPending={block.isEmptyPending}
-                  onToggleCollapse={() => onToggleWorkCollapsed(block.work.id)}
-                  onRename={(nextName) => onRenameWork(block.work.id, nextName)}
-                  onPatchPublish={(patch) => onPatchWork(block.work.id, patch)}
-                  onAddSegment={() => onOpenAddSegment(block.work.id)}
-                  onUngroup={() => onUngroupWork(block)}
-                />
-              </div>
-            );
-          })}
-        </div>
+            })}
+          </div>
+        )}
 
         {/* 悬停 / 选中超长标题与文本格完整内容浮层 */}
         {(() => {
@@ -3474,7 +3476,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         {insertingAfterId && (
           <div
             data-testid="inline-insert-row"
-            className="absolute right-4 bottom-3 left-4 z-30 flex max-w-xl items-center gap-1.5 rounded-[4px] border border-black/[0.12] bg-white px-2.5 py-1.5 shadow-lg"
+            className="absolute right-4 bottom-6 left-4 z-30 flex max-w-xl items-center gap-1.5 rounded-[4px] border border-black/[0.12] bg-white px-2.5 py-1.5 shadow-lg"
           >
             <Plus className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
             <form
@@ -3512,114 +3514,6 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
               >
                 取消
               </Button>
-            </form>
-          </div>
-        )}
-        {/* 紧贴最新任务行下方的统一「新增」行（支持左侧下拉切换 任务 / 作品） */}
-        {displayBlocks.length > 0 && (
-          <div
-            data-testid="inline-quick-add-row"
-            style={{
-              top: Math.max(
-                34,
-                Math.min(
-                  contentBottomY,
-                  Math.max(34, (canvasHostRef.current?.clientHeight ?? 600) - 38),
-                ),
-              ),
-            }}
-            className="pointer-events-auto absolute inset-x-0 z-20 flex h-[38px] items-center border-y border-black/[0.08] bg-[#fafafa]/95 px-2.5 backdrop-blur-[2px] transition-colors focus-within:bg-white"
-          >
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  data-testid="quick-add-mode-trigger"
-                  aria-label="切换新增类型"
-                  className={cn(
-                    'mr-2 inline-flex h-7 shrink-0 items-center gap-1 rounded-[2px] border-r border-black/[0.08] pr-2.5 pl-1 text-xs font-medium transition-colors cursor-pointer',
-                    createMode === 'work'
-                      ? 'text-indigo-700 hover:bg-indigo-50/70'
-                      : 'text-zinc-600 hover:bg-black/[0.04] hover:text-zinc-950',
-                  )}
-                >
-                  {createMode === 'work' ? (
-                    <FolderPlus className="h-3.5 w-3.5 text-indigo-600" strokeWidth={1.75} />
-                  ) : (
-                    <ListPlus className="h-3.5 w-3.5 text-zinc-500" strokeWidth={1.75} />
-                  )}
-                  <span>{createMode === 'work' ? '作品' : isFreeTable ? '行' : '任务'}</span>
-                  <ChevronDown className="h-3 w-3 opacity-60" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="min-w-[144px]">
-                <DropdownMenuItem
-                  onSelect={() => {
-                    setCreateMode('task');
-                    requestAnimationFrame(() => quickAddInputRef.current?.focus());
-                  }}
-                >
-                  <ListPlus className="h-3.5 w-3.5 text-zinc-500" />
-                  <span>{isFreeTable ? '新增行' : '新增任务'}</span>
-                  {createMode === 'task' && <Check className="ml-auto h-3.5 w-3.5 text-zinc-900" />}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => {
-                    setCreateMode('work');
-                    requestAnimationFrame(() => quickAddInputRef.current?.focus());
-                  }}
-                >
-                  <FolderPlus className="h-3.5 w-3.5 text-indigo-600" />
-                  <span>新增作品</span>
-                  {createMode === 'work' && (
-                    <Check className="ml-auto h-3.5 w-3.5 text-indigo-600" />
-                  )}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            <form
-              onSubmit={(e) => void handleQuickAdd(e)}
-              className="flex h-full min-w-0 flex-1 items-center gap-2"
-            >
-              <input
-                ref={quickAddInputRef}
-                id="worksheet-quick-add-input"
-                value={quickAddTitle}
-                onChange={(e) => setQuickAddTitle(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                  }
-                }}
-                placeholder={
-                  createMode === 'work'
-                    ? '新增作品大标题（输入作品名，回车创建并添加分段）'
-                    : isFreeTable
-                      ? '新增一行（输入首列内容，回车连续添加）'
-                      : '新增任务（输入标题，回车连续添加）'
-                }
-                aria-label={
-                  createMode === 'work'
-                    ? '新作品名称'
-                    : isFreeTable
-                      ? '新建行首列内容'
-                      : '新建任务标题'
-                }
-                maxLength={createMode === 'work' ? 80 : 200}
-                className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-zinc-950 placeholder:text-zinc-400 focus:outline-none"
-              />
-              {quickAddTitle.trim() && (
-                <Button
-                  type="submit"
-                  size="sm"
-                  variant="secondary"
-                  className="h-6 shrink-0 whitespace-nowrap px-2 text-xs"
-                  disabled={createMode === 'work' ? createWorkPending : createTaskPending}
-                >
-                  {createMode === 'work' ? '创建作品' : '添加'}
-                </Button>
-              )}
             </form>
           </div>
         )}

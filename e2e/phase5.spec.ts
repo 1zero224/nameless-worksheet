@@ -388,12 +388,22 @@ test.describe('阶段 5 端到端验收（V1–V4 & V8：自由表格、/docs �
       await pubPopover.getByRole('button', { name: '已搁置', exact: true }).click();
       await pubPopover.getByRole('button', { name: '保存', exact: true }).click();
 
-      // 移出主网格，顶部并列出现「已搁置（1 条）」
+      // 移出主网格，顶部各自独立占一行出现「已发布（1 条）」与「已搁置（1 条）」
       await expect(page.getByTestId('worksheet-main-table')).not.toContainText('五期待搁置任务');
       await expect(page.getByTestId('published-section')).toContainText('已发布（1 条）');
       await expect(page.getByTestId('shelved-section')).toContainText('已搁置（1 条）');
 
-      // 390×844 窄屏下并列折叠条无横向溢出
+      const pubBox = await page.getByTestId('published-section').boundingBox();
+      const shelvedBox = await page.getByTestId('shelved-section').boundingBox();
+      const gridBox = await page.getByTestId('worksheet-canvas-grid').boundingBox();
+      expect(pubBox && shelvedBox && gridBox).toBeTruthy();
+      if (pubBox && shelvedBox && gridBox) {
+        expect(shelvedBox.y).toBeGreaterThanOrEqual(pubBox.y + pubBox.height - 1);
+        expect(pubBox.width).toBeGreaterThanOrEqual(gridBox.width - 2);
+        expect(shelvedBox.width).toBeGreaterThanOrEqual(gridBox.width - 2);
+      }
+
+      // 390×844 窄屏下独立折叠行无横向溢出
       await page.setViewportSize({ width: 390, height: 844 });
       await expectNoHorizontalOverflow(page);
       await page.setViewportSize({ width: 1280, height: 800 });
@@ -418,6 +428,21 @@ test.describe('阶段 5 端到端验收（V1–V4 & V8：自由表格、/docs �
 
       await expect(page.getByTestId('shelved-section')).toHaveCount(0);
       await expect(page.getByTestId('worksheet-main-table')).toContainText('五期待搁置任务');
+
+      // 验证非空表 Canvas 模式下：原生新增行位于网格下方且不遮挡横向/纵向滚动条（滚动条始终可命中）
+      const addRowBox = await page.getByTestId('inline-quick-add-row').boundingBox();
+      const hBarBox = await page.locator('[data-t-grid-scrollbar="horizontal"]').boundingBox();
+      expect(addRowBox && hBarBox).toBeTruthy();
+      if (hBarBox) {
+        const topElTag = await page.evaluate(
+          ({ x, y }) => {
+            const el = document.elementFromPoint(x, y);
+            return el?.closest('[data-t-grid-scrollbar="horizontal"]') ? 'scrollbar' : el?.tagName;
+          },
+          { x: hBarBox.x + hBarBox.width / 2, y: hBarBox.y + hBarBox.height / 2 },
+        );
+        expect(topElTag).toBe('scrollbar');
+      }
 
       // 回到首页再次可见
       await page.goto('/');
