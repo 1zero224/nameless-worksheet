@@ -27,7 +27,6 @@ import {
   type WorksheetArtifactSummary,
 } from '@nw/shared';
 import {
-  Ban,
   Check,
   ChevronDown,
   ChevronRight,
@@ -42,6 +41,7 @@ import {
   Plus,
   RotateCcw,
   Share2,
+  SlidersHorizontal,
   Trash2,
   Unlink,
   X,
@@ -75,6 +75,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  ModalDialog,
   Popover,
   PopoverAnchor,
   PopoverContent,
@@ -240,10 +241,6 @@ function CanvasWorkBannerOverlay({
     () => (work.naStageColumnIds ?? []).filter((id) => activeStageIdSet.has(id)),
     [work.naStageColumnIds, activeStageIdSet],
   );
-  const activeWorkNaNames = useMemo(() => {
-    const idSet = new Set(activeWorkNaIds);
-    return stageCols.filter((c) => idSet.has(c.id)).map((c) => c.name);
-  }, [activeWorkNaIds, stageCols]);
 
   useEffect(() => {
     if (!renaming) setNameDraft(work.name);
@@ -353,13 +350,11 @@ function CanvasWorkBannerOverlay({
       data-work-banner={work.id}
       style={{ top, height }}
       className={cn(
-        'pointer-events-auto absolute inset-x-0 flex items-center justify-start gap-2 border-y border-indigo-200/70 bg-[#F4F6FF] pl-2.5 pr-5',
+        'pointer-events-auto absolute inset-x-0 flex items-center justify-start gap-2 border-y border-indigo-200/80 border-l-[3px] border-l-indigo-500 bg-[#F4F6FF] pl-2 pr-5',
         renaming ? 'z-30 overflow-visible' : 'z-10 overflow-hidden',
       )}
     >
       <div className="flex min-w-0 shrink items-center gap-1.5">
-        <span aria-hidden="true" className="h-4 w-[3px] shrink-0 bg-indigo-500" />
-
         <button
           type="button"
           onClick={onToggleCollapse}
@@ -569,128 +564,6 @@ function CanvasWorkBannerOverlay({
                   <ExternalLink className="h-3 w-3" />
                 </a>
               )}
-            {hasStages && (
-              <Popover open={naOpen} onOpenChange={setNaOpen}>
-                <PopoverAnchor asChild>
-                  <button
-                    type="button"
-                    data-testid={`work-na-stages-btn-${work.id}`}
-                    onClick={() => setNaOpen((v) => !v)}
-                    title={
-                      activeWorkNaNames.length > 0
-                        ? `作品级不适用工序：${activeWorkNaNames.join('、')}（点击修改）`
-                        : '设置作品级不适用工序'
-                    }
-                    className={cn(
-                      'inline-flex h-6 items-center gap-1 rounded-[2px] px-1.5 text-[11px] font-medium transition-colors cursor-pointer',
-                      activeWorkNaNames.length > 0
-                        ? 'bg-zinc-200/85 text-zinc-700 hover:bg-zinc-300/80'
-                        : 'text-indigo-700/70 hover:bg-indigo-950/[0.06] hover:text-indigo-950',
-                    )}
-                  >
-                    <Ban className="h-3 w-3 shrink-0" />
-                    <span className="max-w-[110px] truncate">
-                      {activeWorkNaNames.length === 0
-                        ? '不适用'
-                        : activeWorkNaNames.length === 1
-                          ? `不适用 · ${activeWorkNaNames[0]}`
-                          : `不适用 · ${activeWorkNaNames.length}项`}
-                    </span>
-                  </button>
-                </PopoverAnchor>
-                <PopoverContent
-                  align="start"
-                  className="w-80 space-y-3"
-                  data-testid="work-na-stages-popover"
-                >
-                  <div>
-                    <div className="truncate text-xs font-semibold text-zinc-900" title={work.name}>
-                      作品级不适用工序 · {work.name}
-                    </div>
-                    <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">
-                      勾选后，本作品下空白未开始的对应工序格将自动填为「不适用」，后续新增或移入的任务也会自动继承；单条任务仍可单独改回。
-                    </p>
-                  </div>
-                  {naErr && (
-                    <div className="rounded bg-red-50 px-2 py-1 text-xs text-red-700">{naErr}</div>
-                  )}
-                  <div className="max-h-48 space-y-1 overflow-y-auto rounded-[3px] border border-black/[0.08] bg-zinc-50/60 p-1.5">
-                    {stageCols.map((col) => {
-                      const checked = naSelected.has(col.id);
-                      return (
-                        <label
-                          key={col.id}
-                          data-testid={`work-na-stage-option-${col.id}`}
-                          className="flex cursor-pointer items-center gap-2 rounded-[2px] px-2 py-1 text-xs text-zinc-800 hover:bg-white"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              const nextChecked = e.target.checked;
-                              setNaSelected((prev) => {
-                                const next = new Set(prev);
-                                if (nextChecked) next.add(col.id);
-                                else next.delete(col.id);
-                                return next;
-                              });
-                            }}
-                            className="h-3.5 w-3.5 accent-zinc-900"
-                          />
-                          <span className="min-w-0 flex-1 truncate font-medium">{col.name}</span>
-                          {checked && <span className="text-[10px] text-zinc-400">不适用</span>}
-                        </label>
-                      );
-                    })}
-                  </div>
-                  <div className="space-y-1.5 border-t border-black/[0.06] pt-2">
-                    <label className="flex cursor-pointer items-start gap-2 text-[11px] text-zinc-600">
-                      <input
-                        type="checkbox"
-                        data-testid="work-na-overwrite-checkbox"
-                        checked={naOverwrite}
-                        onChange={(e) => setNaOverwrite(e.target.checked)}
-                        className="mt-0.5 h-3.5 w-3.5 accent-zinc-900"
-                      />
-                      <span>
-                        强制覆盖已有内容（默认跳过已填负责人、备注或进行中/已完成的工序格）
-                      </span>
-                    </label>
-                    {removedNaCount > 0 && (
-                      <label className="flex cursor-pointer items-start gap-2 text-[11px] text-zinc-600">
-                        <input
-                          type="checkbox"
-                          data-testid="work-na-restore-checkbox"
-                          checked={naRestoreRemoved}
-                          onChange={(e) => setNaRestoreRemoved(e.target.checked)}
-                          className="mt-0.5 h-3.5 w-3.5 accent-zinc-900"
-                        />
-                        <span>将取消勾选工序中的空白「不适用」格恢复为「未开始」</span>
-                      </label>
-                    )}
-                  </div>
-                  <div className="flex justify-end gap-1.5">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => setNaOpen(false)}
-                    >
-                      取消
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      data-testid="work-na-stages-save"
-                      disabled={savingNa}
-                      onClick={() => void handleSaveNaStages()}
-                    >
-                      {savingNa ? '保存中…' : '保存并应用'}
-                    </Button>
-                  </div>
-                </PopoverContent>
-              </Popover>
-            )}
             <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-indigo-200/80" />
           </div>
         )}
@@ -731,9 +604,17 @@ function CanvasWorkBannerOverlay({
               重命名作品
             </DropdownMenuItem>
             {!isFreeTable && hasStages && (
-              <DropdownMenuItem onSelect={() => setNaOpen(true)}>
-                <Ban className="h-3.5 w-3.5 text-zinc-400" />
-                作品级不适用工序
+              <DropdownMenuItem
+                data-testid={`work-edit-stages-${work.id}`}
+                onSelect={() => setNaOpen(true)}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-zinc-400" />
+                <span className="flex-1">工序编辑</span>
+                {activeWorkNaIds.length > 0 && (
+                  <span className="text-[11px] text-zinc-400 tabular-nums">
+                    {activeWorkNaIds.length} 项不适用
+                  </span>
+                )}
               </DropdownMenuItem>
             )}
             <DropdownMenuItem onSelect={onToggleCollapse}>
@@ -751,6 +632,94 @@ function CanvasWorkBannerOverlay({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+
+        {!isFreeTable && hasStages && (
+          <ModalDialog
+            open={naOpen}
+            onOpenChange={setNaOpen}
+            title={`工序编辑 · ${work.name}`}
+            description="勾选本作不适用的工序后，本作品下空白未开始的对应工序格将自动填为「不适用」，后续新增或移入的任务也会自动继承；单条任务仍可单独改回。"
+            maxWidthClass="max-w-sm"
+          >
+            <div className="space-y-3" data-testid="work-na-stages-dialog">
+              {naErr && (
+                <div className="rounded bg-red-50 px-2.5 py-1.5 text-xs text-red-700">{naErr}</div>
+              )}
+              <div className="max-h-56 space-y-1 overflow-y-auto rounded-[4px] border border-black/[0.08] bg-zinc-50/60 p-1.5">
+                {stageCols.map((col) => {
+                  const checked = naSelected.has(col.id);
+                  return (
+                    <label
+                      key={col.id}
+                      data-testid={`work-na-stage-option-${col.id}`}
+                      className="flex cursor-pointer items-center gap-2 rounded-[3px] px-2 py-1.5 text-xs text-zinc-800 hover:bg-white"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const nextChecked = e.target.checked;
+                          setNaSelected((prev) => {
+                            const next = new Set(prev);
+                            if (nextChecked) next.add(col.id);
+                            else next.delete(col.id);
+                            return next;
+                          });
+                        }}
+                        className="h-3.5 w-3.5 accent-zinc-900"
+                      />
+                      <span className="min-w-0 flex-1 truncate font-medium">{col.name}</span>
+                      {checked && <span className="text-[11px] text-zinc-400">不适用</span>}
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="space-y-2 border-t border-black/[0.06] pt-2.5">
+                <label className="flex cursor-pointer items-start gap-2 text-xs text-zinc-600">
+                  <input
+                    type="checkbox"
+                    data-testid="work-na-overwrite-checkbox"
+                    checked={naOverwrite}
+                    onChange={(e) => setNaOverwrite(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 accent-zinc-900"
+                  />
+                  <span>强制覆盖已有内容（默认跳过已填负责人、备注或进行中/已完成的工序格）</span>
+                </label>
+                {removedNaCount > 0 && (
+                  <label className="flex cursor-pointer items-start gap-2 text-xs text-zinc-600">
+                    <input
+                      type="checkbox"
+                      data-testid="work-na-restore-checkbox"
+                      checked={naRestoreRemoved}
+                      onChange={(e) => setNaRestoreRemoved(e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 accent-zinc-900"
+                    />
+                    <span>将取消勾选工序中的空白「不适用」格恢复为「未开始」</span>
+                  </label>
+                )}
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setNaOpen(false)}
+                >
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="work-na-stages-save"
+                  disabled={savingNa}
+                  onClick={() => void handleSaveNaStages()}
+                >
+                  {savingNa ? '保存中…' : '保存并应用'}
+                </Button>
+              </div>
+            </div>
+          </ModalDialog>
+        )}
       </div>
     </div>
   );
@@ -1984,7 +1953,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
           isCollapsed,
         });
         if (!isCollapsed && block.tasks.length > 0) {
-          pts.push({ type: LinearRowType.Row, count: block.tasks.length });
+          pts.push({ type: LinearRowType.Row, count: block.tasks.length, isGrouped: true });
         }
         const nextBlock = displayBlocks[idx + 1];
         if (nextBlock?.kind === 'standalone') {
@@ -2035,6 +2004,17 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     return list;
   }, [peers]);
 
+  const lastTaskIdInWorkSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const block of displayBlocks) {
+      if (block.kind === 'work' && block.tasks.length > 0) {
+        const last = block.tasks[block.tasks.length - 1];
+        if (last) set.add(last.id);
+      }
+    }
+    return set;
+  }, [displayBlocks]);
+
   const highlightedRowIndex = useMemo(() => {
     if (!highlightedTaskId) return null;
     const idx = visualActiveTasks.findIndex((t) => t.id === highlightedTaskId);
@@ -2059,6 +2039,12 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
           data: task.title,
           displayData: task.title,
           readonly: true,
+          treeBranch:
+            !isFreeTable && task.workId
+              ? lastTaskIdInWorkSet.has(task.id)
+                ? 'last'
+                : 'middle'
+              : undefined,
         };
       }
 
@@ -2236,7 +2222,15 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         readonly: true,
       };
     },
-    [columnDefs, visualActiveTasks, workMap, userMap, artifactSummary],
+    [
+      columnDefs,
+      visualActiveTasks,
+      workMap,
+      userMap,
+      artifactSummary,
+      isFreeTable,
+      lastTaskIdInWorkSet,
+    ],
   );
 
   // 打开指定单元格编辑器（支持文本内联编辑或结构化 Popover）
@@ -3253,7 +3247,9 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
           if (!fullText) return null;
           const bounds = gridRef.current?.getCellBounds([colIdx, rowIdx]);
           if (!bounds || bounds.y < 34) return null;
-          if (!isTextOverflowingCell(fullText, bounds.width)) return null;
+          const effectiveWidth =
+            col.kind === 'title' && !isFreeTable && task.workId ? bounds.width - 18 : bounds.width;
+          if (!isTextOverflowingCell(fullText, effectiveWidth)) return null;
           const hostWidth = canvasHostRef.current?.clientWidth ?? 1200;
           const left = Math.max(8, Math.min(bounds.x, hostWidth - 360));
           const top = Math.max(36, bounds.y + bounds.height + 2);
