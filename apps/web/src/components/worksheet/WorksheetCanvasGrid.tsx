@@ -48,9 +48,11 @@ import {
 } from 'lucide-react';
 import {
   type FormEvent,
+  forwardRef,
   type KeyboardEvent,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -101,9 +103,12 @@ import {
   type ICell,
   type ICellItem,
   type ICollaborator,
+  type IEditorProps,
+  type IEditorRef,
   type IGridColumn,
   type IGridRef,
   type IGroupPoint,
+  type IInnerCell,
   type IRectangle,
   LinearRowType,
   RegionType,
@@ -794,274 +799,353 @@ function CanvasWorkBannerOverlay({
   );
 }
 
-// ---- IME-Safe Inline Text Editor Overlay (positioned over Canvas cell) ----
+// ---- Native EditorContainer-Hosted Text / Date / Link Editor (IME-Safe + Conflict Bar) ----
 
-function CanvasInlineTextOverlay({
-  taskId,
-  columnKey,
-  initialValue,
-  initialChar,
-  inputType = 'text',
-  multiline = false,
-  required = false,
-  rect,
-  remoteConflict,
-  onClearConflict,
-  onAcceptRemote,
-  onCommit,
-  onClose,
-}: {
+interface NativeGridTextEditorProps {
+  editorProps: IEditorProps<IInnerCell>;
   taskId: string;
   columnKey: string;
   initialValue: string;
-  initialChar?: string;
   inputType?: 'text' | 'date' | 'link';
   multiline?: boolean;
   required?: boolean;
-  rect: IRectangle;
+  standaloneMergeWidth?: number;
+  standaloneMergeLeftOffset?: number;
   remoteConflict: ActiveCellConflict | null;
   onClearConflict: () => void;
   onAcceptRemote: (val: string) => void;
   onCommit: (nextValue: string, baseValue: string, force: boolean) => Promise<void>;
-  onClose: (moveAfter?: 'down' | 'right' | 'left') => void;
-}) {
-  const useTextarea = multiline && inputType === 'text';
-  const [draft, setDraft] = useState(
-    initialChar !== undefined && inputType !== 'date' ? initialChar : initialValue,
-  );
-  const [baseValue] = useState(initialValue);
-  const [localConflict, setLocalConflict] = useState<ActiveCellConflict | null>(null);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const savingRef = useRef(false);
-  const isComposingRef = useRef(false);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  onMoveAfter: (direction: 'down' | 'right' | 'left') => void;
+}
 
-  const conflict = remoteConflict ?? localConflict;
+const NativeGridTextEditorInner = forwardRef<IEditorRef<IInnerCell>, NativeGridTextEditorProps>(
+  function NativeGridTextEditorInner(
+    {
+      editorProps,
+      taskId,
+      columnKey,
+      initialValue,
+      inputType = 'text',
+      multiline = false,
+      required = false,
+      standaloneMergeWidth,
+      standaloneMergeLeftOffset = 0,
+      remoteConflict,
+      onClearConflict,
+      onAcceptRemote,
+      onCommit,
+      onMoveAfter,
+    },
+    ref,
+  ) {
+    const { rect, initialSearch, setEditing } = editorProps;
+    const useTextarea = multiline && inputType === 'text';
+    const hasInitialChar = Boolean(initialSearch) && initialSearch !== '' && inputType !== 'date';
+    const [draft, setDraft] = useState(hasInitialChar ? (initialSearch ?? '') : initialValue);
+    const [baseValue] = useState(initialValue);
+    const [localConflict, setLocalConflict] = useState<ActiveCellConflict | null>(null);
+    const [saveError, setSaveError] = useState<string | null>(null);
+    const [saving, setSaving] = useState(false);
+    const draftRef = useRef(draft);
+    draftRef.current = draft;
+    const savingRef = useRef(false);
+    const closedRef = useRef(false);
+    const isComposingRef = useRef(false);
+    const inputRef = useRef<HTMLInputElement | null>(null);
+    const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  useEffect(() => {
-    requestAnimationFrame(() => {
-      const el = useTextarea ? textareaRef.current : inputRef.current;
-      if (!el) return;
-      el.focus();
-      if (initialChar !== undefined && inputType !== 'date') {
-        const len = el.value.length;
-        el.setSelectionRange(len, len);
-      } else {
-        el.select();
-      }
-    });
-  }, [initialChar, inputType, useTextarea]);
+    const conflict = remoteConflict ?? localConflict;
+    const conflictRef = useRef(conflict);
+    conflictRef.current = conflict;
 
-  const commitValue = async (force: boolean, moveAfter?: 'down' | 'right' | 'left') => {
-    if (savingRef.current) return;
-    const trimmed = draft.trim();
-    if (required && !trimmed) {
-      onClearConflict();
-      onClose();
-      return;
-    }
-    if (!force && trimmed === baseValue && !conflict) {
-      onClearConflict();
-      onClose(moveAfter);
-      return;
-    }
-    savingRef.current = true;
-    setSaving(true);
-    setSaveError(null);
-    try {
-      await onCommit(trimmed, baseValue, force);
-      setLocalConflict(null);
-      onClearConflict();
-      onClose(moveAfter);
-    } catch (err) {
-      if (err instanceof ApiError && err.code === 'FIELD_CONFLICT') {
-        const details = err.details as
-          | { conflicts?: Array<{ currentValue?: unknown; updatedByDisplayName?: string | null }> }
-          | undefined;
-        const first = details?.conflicts?.[0];
-        setLocalConflict({
-          actorDisplayName: first?.updatedByDisplayName ?? '他人',
-          remoteValue: first?.currentValue == null ? '' : String(first.currentValue),
-        });
-      } else {
-        setSaveError(err instanceof ApiError ? err.message : '保存失败');
-      }
-    } finally {
-      savingRef.current = false;
-      setSaving(false);
-    }
-  };
+    const resizeTextarea = useCallback(
+      (el: HTMLTextAreaElement | null) => {
+        if (!el) return;
+        el.style.height = 'auto';
+        const minH = Math.max(rect.height, 64);
+        el.style.height = `${Math.max(minH, Math.min(el.scrollHeight + 4, 240))}px`;
+      },
+      [rect.height],
+    );
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    if (isComposingRef.current || e.nativeEvent.isComposing) {
-      return;
-    }
-    if (e.key === 'Enter') {
-      if (useTextarea && e.shiftKey) {
+    useEffect(() => {
+      requestAnimationFrame(() => {
+        const el = useTextarea ? textareaRef.current : inputRef.current;
+        if (!el) return;
+        el.focus();
+        if (useTextarea && el instanceof HTMLTextAreaElement) {
+          resizeTextarea(el);
+        }
+        if (hasInitialChar) {
+          const len = el.value.length;
+          el.setSelectionRange(len, len);
+        } else {
+          el.select();
+        }
+      });
+    }, [hasInitialChar, useTextarea, resizeTextarea]);
+
+    const commitValue = useCallback(
+      async (force: boolean, moveAfter?: 'down' | 'right' | 'left') => {
+        if (savingRef.current || closedRef.current) return;
+        const trimmed = draftRef.current.trim();
+        if (required && !trimmed) {
+          closedRef.current = true;
+          onClearConflict();
+          setEditing?.(false);
+          return;
+        }
+        if (!force && trimmed === baseValue && !conflictRef.current) {
+          closedRef.current = true;
+          onClearConflict();
+          setEditing?.(false);
+          if (moveAfter) onMoveAfter(moveAfter);
+          return;
+        }
+        savingRef.current = true;
+        setSaving(true);
+        setSaveError(null);
+        try {
+          await onCommit(trimmed, baseValue, force);
+          closedRef.current = true;
+          setLocalConflict(null);
+          onClearConflict();
+          setEditing?.(false);
+          if (moveAfter) onMoveAfter(moveAfter);
+        } catch (err) {
+          if (err instanceof ApiError && err.code === 'FIELD_CONFLICT') {
+            const details = err.details as
+              | {
+                  conflicts?: Array<{
+                    currentValue?: unknown;
+                    updatedByDisplayName?: string | null;
+                  }>;
+                }
+              | undefined;
+            const first = details?.conflicts?.[0];
+            setLocalConflict({
+              actorDisplayName: first?.updatedByDisplayName ?? '他人',
+              remoteValue: first?.currentValue == null ? '' : String(first.currentValue),
+            });
+          } else {
+            setSaveError(err instanceof ApiError ? err.message : '保存失败');
+          }
+        } finally {
+          savingRef.current = false;
+          setSaving(false);
+        }
+      },
+      [required, baseValue, onClearConflict, setEditing, onMoveAfter, onCommit],
+    );
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        focus: () => (useTextarea ? textareaRef.current : inputRef.current)?.focus(),
+        setValue: (nextVal: unknown) => {
+          if (typeof nextVal === 'string') setDraft(nextVal);
+        },
+        saveValue: () => {
+          if (isComposingRef.current || conflictRef.current) return;
+          void commitValue(false);
+        },
+      }),
+      [useTextarea, commitValue],
+    );
+
+    const handleKeyDown = (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (isComposingRef.current || e.nativeEvent.isComposing) {
+        if (e.key === 'Enter' || e.key === 'Tab') {
+          e.preventDefault();
+          e.stopPropagation();
+        }
         return;
       }
-      e.preventDefault();
-      e.stopPropagation();
-      if (!conflict) {
-        void commitValue(false, 'down');
+      if (e.key === 'Enter') {
+        if (useTextarea && e.shiftKey) {
+          e.stopPropagation();
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        if (!conflict) {
+          void commitValue(false, 'down');
+        }
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!conflict) {
+          void commitValue(false, e.shiftKey ? 'left' : 'right');
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closedRef.current = true;
+        onClearConflict();
+        setEditing?.(false);
       }
-    } else if (e.key === 'Tab') {
-      e.preventDefault();
-      e.stopPropagation();
-      if (!conflict) {
-        void commitValue(false, e.shiftKey ? 'left' : 'right');
-      }
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      onClearConflict();
-      onClose();
-    }
-  };
+    };
 
-  return (
-    <div
-      data-testid={`canvas-editor-${taskId}-${columnKey}`}
-      style={{
-        left: rect.x,
-        top: rect.y,
-        width: rect.width,
-        height: rect.height,
-      }}
-      className="pointer-events-auto absolute z-30"
-    >
-      {useTextarea ? (
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          maxLength={2000}
-          value={draft}
-          disabled={saving}
-          onMouseDown={(e) => e.stopPropagation()}
-          onChange={(e) => setDraft(e.target.value)}
-          onCompositionStart={() => {
-            isComposingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            isComposingRef.current = false;
-          }}
-          onKeyDown={handleKeyDown}
-          onBlur={() => {
-            if (savingRef.current || isComposingRef.current || conflict || saveError) return;
-            void commitValue(false);
-          }}
-          aria-label={`编辑 ${columnKey}`}
-          style={{ fontFamily: gridTheme.fontFamily }}
-          className="block h-full w-full resize-none overflow-y-auto rounded-none bg-white px-2 pt-[10px] pb-1 text-[14px] leading-[22px] text-zinc-950 ring-2 ring-inset ring-blue-600 outline-none"
-        />
-      ) : (
-        <input
-          ref={inputRef}
-          type={inputType === 'date' ? 'date' : 'text'}
-          value={draft}
-          disabled={saving}
-          onMouseDown={(e) => e.stopPropagation()}
-          onChange={(e) => setDraft(e.target.value)}
-          onCompositionStart={() => {
-            isComposingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            isComposingRef.current = false;
-          }}
-          onKeyDown={handleKeyDown}
-          onBlur={() => {
-            if (savingRef.current || isComposingRef.current || conflict || saveError) return;
-            void commitValue(false);
-          }}
-          aria-label={`编辑 ${columnKey}`}
-          style={{ fontFamily: gridTheme.fontFamily }}
-          className="h-full w-full rounded-none bg-white px-2 text-[14px] text-zinc-950 ring-2 ring-inset ring-blue-600 outline-none"
-        />
-      )}
+    const effectiveWidth = standaloneMergeWidth ?? rect.width;
 
-      {conflict && (
-        <div
-          role="alert"
-          data-testid="cell-conflict-bar"
-          className="absolute top-full left-0 z-40 mt-1.5 flex min-w-[270px] flex-wrap items-center gap-2 rounded-[4px] border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 shadow-lg"
-        >
-          <span>
-            {conflict.actorDisplayName} 刚把此格改为「{conflict.remoteValue || '（空）'}」
-          </span>
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="primary"
-              className="h-6 px-2 text-xs"
-              disabled={saving}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) => {
-                e.stopPropagation();
-                void commitValue(true);
-              }}
-            >
-              保留我的
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              className="h-6 px-2 text-xs"
-              disabled={saving}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) => {
-                e.stopPropagation();
-                const remoteVal = conflict.remoteValue;
-                setLocalConflict(null);
-                onClearConflict();
-                onAcceptRemote(remoteVal);
-                setDraft(remoteVal);
-                onClose();
-              }}
-            >
-              采用对方的
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {saveError && !conflict && (
-        <div
-          role="alert"
-          className="absolute top-full left-0 z-40 mt-1.5 flex items-center gap-2 rounded-[4px] border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-800 shadow-md"
-        >
-          <span>保存失败：{saveError}</span>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={(e) => {
-              e.stopPropagation();
+    return (
+      <div
+        data-testid={`canvas-editor-${taskId}-${columnKey}`}
+        style={{
+          width: effectiveWidth,
+          minHeight: rect.height,
+          height: useTextarea ? 'auto' : rect.height,
+          marginLeft: standaloneMergeLeftOffset ? -standaloneMergeLeftOffset : undefined,
+        }}
+        className="pointer-events-auto relative"
+      >
+        {useTextarea ? (
+          <textarea
+            ref={textareaRef}
+            rows={2}
+            maxLength={2000}
+            value={draft}
+            disabled={saving}
+            onMouseDown={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              resizeTextarea(e.target);
+            }}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              isComposingRef.current = false;
+            }}
+            onKeyDown={handleKeyDown}
+            onBlur={() => {
+              if (savingRef.current || isComposingRef.current || conflict || saveError) return;
               void commitValue(false);
             }}
-            className="font-semibold underline cursor-pointer"
-          >
-            点击重试
-          </button>
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={(e) => {
-              e.stopPropagation();
-              onClearConflict();
-              onClose();
+            aria-label={`编辑 ${columnKey}`}
+            style={{ fontFamily: gridTheme.fontFamily }}
+            className="block w-full resize-none overflow-y-auto rounded-[2px] bg-white px-2 pt-[10px] pb-2 text-[14px] leading-[22px] text-zinc-950 shadow-sm ring-2 ring-inset ring-blue-600 outline-none"
+          />
+        ) : (
+          <input
+            ref={inputRef}
+            type={inputType === 'date' ? 'date' : 'text'}
+            value={draft}
+            disabled={saving}
+            onMouseDown={(e) => e.stopPropagation()}
+            onChange={(e) => setDraft(e.target.value)}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
             }}
-            className="text-red-500 hover:text-red-700 cursor-pointer"
+            onCompositionEnd={() => {
+              isComposingRef.current = false;
+            }}
+            onKeyDown={handleKeyDown}
+            onBlur={() => {
+              if (savingRef.current || isComposingRef.current || conflict || saveError) return;
+              void commitValue(false);
+            }}
+            aria-label={`编辑 ${columnKey}`}
+            style={{ fontFamily: gridTheme.fontFamily }}
+            className="h-full w-full rounded-[2px] bg-white px-2 text-[14px] text-zinc-950 ring-2 ring-inset ring-blue-600 outline-none"
+          />
+        )}
+
+        {conflict && (
+          <div
+            role="alert"
+            data-testid="cell-conflict-bar"
+            className="absolute top-full left-0 z-40 mt-1.5 flex min-w-[270px] flex-wrap items-center gap-2 rounded-[4px] border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 shadow-lg"
           >
-            取消
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
+            <span>
+              {conflict.actorDisplayName} 刚把此格改为「{conflict.remoteValue || '（空）'}」
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                className="h-6 px-2 text-xs"
+                disabled={saving}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void commitValue(true);
+                }}
+              >
+                保留我的
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                className="h-6 px-2 text-xs"
+                disabled={saving}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const remoteVal = conflict.remoteValue;
+                  closedRef.current = true;
+                  setLocalConflict(null);
+                  onClearConflict();
+                  onAcceptRemote(remoteVal);
+                  setDraft(remoteVal);
+                  setEditing?.(false);
+                }}
+              >
+                采用对方的
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {saveError && !conflict && (
+          <div
+            role="alert"
+            className="absolute top-full left-0 z-40 mt-1.5 flex items-center gap-2 rounded-[4px] border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-800 shadow-md"
+          >
+            <span>保存失败：{saveError}</span>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                e.stopPropagation();
+                void commitValue(false);
+              }}
+              className="font-semibold underline cursor-pointer"
+            >
+              点击重试
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                e.stopPropagation();
+                closedRef.current = true;
+                onClearConflict();
+                setEditing?.(false);
+              }}
+              className="text-red-500 hover:text-red-700 cursor-pointer"
+            >
+              取消
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  },
+);
+
+const NativeGridTextEditor = forwardRef<IEditorRef<IInnerCell>, NativeGridTextEditorProps>(
+  function NativeGridTextEditor(props, ref) {
+    if (!props.editorProps.isEditing) {
+      return null;
+    }
+    return (
+      <NativeGridTextEditorInner key={`${props.taskId}:${props.columnKey}`} ref={ref} {...props} />
+    );
+  },
+);
 
 // ---- Anchored Stage Cell Popover ----
 
@@ -1471,58 +1555,6 @@ function AnchoredPublishPopover({
   );
 }
 
-// ---- Anchored Priority Popover ----
-
-function AnchoredPriorityPopover({
-  anchorRect,
-  current,
-  onSelect,
-  onClose,
-}: {
-  anchorRect: IRectangle;
-  current: Priority;
-  onSelect: (next: Priority) => Promise<void>;
-  onClose: () => void;
-}) {
-  return (
-    <Popover
-      open
-      onOpenChange={(next) => {
-        if (!next) onClose();
-      }}
-    >
-      <PopoverAnchor asChild>
-        <div
-          className="pointer-events-none absolute"
-          style={{
-            left: anchorRect.x,
-            top: anchorRect.y,
-            width: anchorRect.width,
-            height: anchorRect.height,
-          }}
-        />
-      </PopoverAnchor>
-      <PopoverContent className="w-36 p-1.5">
-        <div className="space-y-0.5">
-          {PRIORITIES.map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => {
-                void onSelect(p).then(() => onClose());
-              }}
-              className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-xs text-zinc-700 hover:bg-black/[0.04] cursor-pointer"
-            >
-              <span>{PRIORITY_LABELS[p]}</span>
-              {current === p && <Check className="h-3.5 w-3.5 text-zinc-900" />}
-            </button>
-          ))}
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
 // ---- Anchored Work Combobox Popover (when redundant Work column is explicitly shown) ----
 
 function AnchoredWorkPopover({
@@ -1782,21 +1814,18 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
   const [insertingAfterId, setInsertingAfterId] = useState<string | null>(null);
   const [insertTitle, setInsertTitle] = useState('');
 
-  // 活动编辑态（Canvas 内联文本浮层 / 锚定 Popover）
-  const [activeTextEdit, setActiveTextEdit] = useState<{
-    taskId: string;
-    colIndex: number;
-    rowIndex: number;
-    columnKey: string;
-    initialChar?: string;
-  } | null>(null);
+  // 活动编辑态（锚定 Popover 仅用于工序格 / 发布信息 / 作品列等定制业务格；普通单元格全部由 Grid 原生 EditorContainer 托管）
   const [activePopover, setActivePopover] = useState<{
-    kind: 'stage' | 'priority' | 'publish' | 'work';
+    kind: 'stage' | 'publish' | 'work';
     taskId: string;
     colIndex: number;
     rowIndex: number;
     columnKey: string;
   } | null>(null);
+  const nativeEditingFocusRef = useRef<{ taskId: string; columnKey: string } | null>(null);
+  const moveSelectionAfterEditRef = useRef<
+    (colIndex: number, rowIndex: number, dir?: 'down' | 'right' | 'left') => void
+  >(() => {});
   const [stageQuickPopover, setStageQuickPopover] = useState<{
     taskId: string;
     taskTitle: string;
@@ -2152,6 +2181,8 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     return idx >= 0 ? idx : null;
   }, [highlightedTaskId, visualActiveTasks]);
 
+  const priorityChoiceSorted = useMemo(() => PRIORITIES.map((p) => PRIORITY_CANVAS_CHOICES[p]), []);
+
   const getCellContent = useCallback(
     ([colIndex, rowIndex]: ICellItem): ICell => {
       const col = columnDefs[colIndex];
@@ -2162,24 +2193,40 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
 
       // 与 layoutRenderer.ts 中 groupBy(collaborators, 'activeCellId') 精确匹配
       const cellId = `${task.id},${col.id}`;
+      const conflictKey = `${task.id}:${col.id}`;
 
       if (col.kind === 'title') {
-        if (hasWorkColumn && !task.workId) {
-          // 单行独立作品由横向合并「作品 + 分段」浮层统一展示完整标题，Canvas 底层留白
-          return {
-            id: cellId,
-            type: CellType.Text,
-            data: '',
-            displayData: '',
-            readonly: true,
-          };
-        }
+        const isStandaloneMerged = hasWorkColumn && !task.workId;
+        const col0Width = isStandaloneMerged ? (columnDefs[0]?.width ?? 0) : 0;
+        const mergedWidth = isStandaloneMerged ? col0Width + col.width : undefined;
         return {
           id: cellId,
           type: CellType.Text,
+          // 单行独立作品由横向合并「作品 + 分段」浮层统一展示完整标题，Canvas 底层留白，但仍通过原生 EditorContainer 编辑
           data: task.title,
-          displayData: task.title,
-          readonly: true,
+          displayData: isStandaloneMerged ? '' : task.title,
+          isWrap: task.title.includes('\n'),
+          readonly: false,
+          customEditor: (editorProps, editorRef) => (
+            <NativeGridTextEditor
+              ref={editorRef}
+              editorProps={editorProps}
+              taskId={task.id}
+              columnKey="title"
+              initialValue={task.title}
+              multiline={task.title.includes('\n') || editorProps.rect.height > 44}
+              required
+              standaloneMergeWidth={mergedWidth}
+              standaloneMergeLeftOffset={col0Width}
+              remoteConflict={textConflicts.get(conflictKey) ?? null}
+              onClearConflict={() => onClearTextConflict(conflictKey)}
+              onAcceptRemote={(val) => onAcceptRemoteField(task.id, 'title', val)}
+              onCommit={(nextVal, baseVal, force) =>
+                onPatchTask(task.id, { title: nextVal }, { title: baseVal }, force)
+              }
+              onMoveAfter={(dir) => moveSelectionAfterEditRef.current(colIndex, rowIndex, dir)}
+            />
+          ),
         };
       }
 
@@ -2189,7 +2236,25 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
           type: CellType.Text,
           data: task.divisionNote,
           displayData: task.divisionNote,
-          readonly: true,
+          isWrap: true,
+          readonly: false,
+          customEditor: (editorProps, editorRef) => (
+            <NativeGridTextEditor
+              ref={editorRef}
+              editorProps={editorProps}
+              taskId={task.id}
+              columnKey="divisionNote"
+              initialValue={task.divisionNote}
+              multiline={task.divisionNote.includes('\n') || editorProps.rect.height > 44}
+              remoteConflict={textConflicts.get(conflictKey) ?? null}
+              onClearConflict={() => onClearTextConflict(conflictKey)}
+              onAcceptRemote={(val) => onAcceptRemoteField(task.id, 'divisionNote', val)}
+              onCommit={(nextVal, baseVal, force) =>
+                onPatchTask(task.id, { divisionNote: nextVal }, { divisionNote: baseVal }, force)
+              }
+              onMoveAfter={(dir) => moveSelectionAfterEditRef.current(colIndex, rowIndex, dir)}
+            />
+          ),
         };
       }
 
@@ -2224,9 +2289,14 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
           type: CellType.Select,
           data: [choice.name],
           displayData: [choice.name],
+          isMultiple: false,
           plain: true,
-          choiceMap: { [choice.name]: choice },
-          readonly: true,
+          choiceMap: {
+            [choice.id]: choice,
+            [choice.name]: choice,
+          },
+          choiceSorted: priorityChoiceSorted,
+          readonly: false,
         };
       }
 
@@ -2290,7 +2360,6 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
               onClick: () => {
                 lastAttachmentClickTsRef.current = performance.now();
                 setActivePopover(null);
-                setActiveTextEdit(null);
                 setStageQuickPopover({
                   taskId: task.id,
                   taskTitle: task.title,
@@ -2321,18 +2390,55 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
 
       // 自定义列（text / date / link）
       const val = task.customValues[col.id] ?? '';
+      const inputType: 'text' | 'date' | 'link' =
+        col.columnConfig?.type === 'date'
+          ? 'date'
+          : col.columnConfig?.type === 'link'
+            ? 'link'
+            : 'text';
+      const customTextEditor = (
+        editorProps: IEditorProps<IInnerCell>,
+        editorRef: React.Ref<IEditorRef<IInnerCell>>,
+      ) => (
+        <NativeGridTextEditor
+          ref={editorRef}
+          editorProps={editorProps}
+          taskId={task.id}
+          columnKey={col.id}
+          initialValue={val}
+          inputType={inputType}
+          multiline={
+            inputType === 'text' &&
+            (isFreeTable || val.includes('\n') || editorProps.rect.height > 44)
+          }
+          remoteConflict={textConflicts.get(conflictKey) ?? null}
+          onClearConflict={() => onClearTextConflict(conflictKey)}
+          onAcceptRemote={(nextVal) => onAcceptRemoteField(task.id, col.id, nextVal)}
+          onCommit={(nextVal, baseVal, force) =>
+            onPatchTask(
+              task.id,
+              { customValues: { [col.id]: nextVal || null } },
+              { customValues: { [col.id]: baseVal || null } },
+              force,
+            )
+          }
+          onMoveAfter={(dir) => moveSelectionAfterEditRef.current(colIndex, rowIndex, dir)}
+        />
+      );
+
       if (col.columnConfig?.type === 'link' && val && /^https?:\/\//i.test(val)) {
         return {
           id: cellId,
           type: CellType.Link,
           data: [val],
           displayData: val,
-          readonly: true,
+          readonly: false,
           onClick: (url) => {
             if (/^https?:\/\//i.test(url)) {
               window.open(url, '_blank', 'noopener,noreferrer');
             }
           },
+          customEditor: customTextEditor,
         };
       }
 
@@ -2341,20 +2447,91 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         type: CellType.Text,
         data: val,
         displayData: val,
-        readonly: true,
+        isWrap: inputType === 'text' && (isFreeTable || val.includes('\n')),
+        readonly: false,
+        customEditor: customTextEditor,
       };
     },
-    [columnDefs, visualActiveTasks, workMap, userMap, artifactSummary, hasWorkColumn],
+    [
+      columnDefs,
+      visualActiveTasks,
+      workMap,
+      userMap,
+      artifactSummary,
+      hasWorkColumn,
+      priorityChoiceSorted,
+      isFreeTable,
+      textConflicts,
+      onClearTextConflict,
+      onAcceptRemoteField,
+      onPatchTask,
+    ],
   );
 
-  // 打开指定单元格编辑器（支持文本内联编辑或结构化 Popover）
+  // 原生 EditorContainer 编辑态变化 -> 同步在线协作者“正在编辑”焦点
+  const handleEditingChanged = useCallback(
+    (editing: boolean, activeCell: ICellItem | null) => {
+      const prev = nativeEditingFocusRef.current;
+      if (editing && activeCell) {
+        const [colIndex, rowIndex] = activeCell;
+        const col = columnDefs[colIndex];
+        const task = visualActiveTasks[rowIndex];
+        if (col && task && (col.isTextCell || col.kind === 'priority')) {
+          if (prev && (prev.taskId !== task.id || prev.columnKey !== col.id)) {
+            onSetEditingFocus(prev.taskId, prev.columnKey, false);
+          }
+          nativeEditingFocusRef.current = { taskId: task.id, columnKey: col.id };
+          setActivePopover(null);
+          onSetEditingFocus(task.id, col.id, true);
+          return;
+        }
+      }
+      if (prev) {
+        nativeEditingFocusRef.current = null;
+        onSetEditingFocus(prev.taskId, prev.columnKey, false);
+      }
+    },
+    [columnDefs, visualActiveTasks, onSetEditingFocus],
+  );
+
+  // 原生单元格提交（目前由 SelectEditor 处理优先级列；文本/日期/链接列由 NativeGridTextEditor 直接走乐观并发提交）
+  const handleCellEdited = useCallback(
+    ([colIndex, rowIndex]: ICellItem, newCell: IInnerCell) => {
+      const col = columnDefs[colIndex];
+      const task = visualActiveTasks[rowIndex];
+      if (!col || !task) return;
+      if (col.kind === 'priority') {
+        const raw = newCell.data as unknown;
+        const candidateId =
+          typeof raw === 'string'
+            ? PRIORITIES.find((p) => p === raw || PRIORITY_LABELS[p] === raw)
+            : raw && typeof raw === 'object' && 'id' in raw
+              ? PRIORITIES.find((p) => p === (raw as { id?: string }).id)
+              : undefined;
+        const nextPriority: Priority = candidateId ?? 'normal';
+        if (nextPriority !== task.priority) {
+          void onPatchTask(task.id, { priority: nextPriority }, { priority: task.priority }, true);
+        }
+      }
+    },
+    [columnDefs, visualActiveTasks, onPatchTask],
+  );
+
+  // 打开指定单元格编辑器（普通单元格直接切入 Grid 原生编辑态，定制业务格打开锚定 Popover）
   const openEditorForCell = useCallback(
-    (colIndex: number, rowIndex: number, initialChar?: string) => {
+    (colIndex: number, rowIndex: number) => {
       const col = columnDefs[colIndex];
       const task = visualActiveTasks[rowIndex];
       if (!col || !task) return;
 
       gridRef.current?.scrollToItem([colIndex, rowIndex]);
+      gridRef.current?.setSelection(
+        new CombinedSelection(SelectionRegionType.Cells, [
+          [colIndex, rowIndex],
+          [colIndex, rowIndex],
+        ]),
+      );
+      gridRef.current?.setActiveCell([colIndex, rowIndex]);
       onSelectCell(task.id, col.id);
 
       if (col.kind === 'files') {
@@ -2362,16 +2539,10 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         return;
       }
 
-      if (col.isTextCell) {
+      if (col.isTextCell || col.kind === 'priority') {
         setActivePopover(null);
-        setActiveTextEdit({
-          taskId: task.id,
-          colIndex,
-          rowIndex,
-          columnKey: col.id,
-          initialChar,
-        });
-        onSetEditingFocus(task.id, col.id, true);
+        setStageQuickPopover(null);
+        gridRef.current?.setEditing(true);
         return;
       }
 
@@ -2379,14 +2550,8 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         return;
       }
 
-      if (
-        col.kind === 'stage' ||
-        col.kind === 'priority' ||
-        col.kind === 'publish' ||
-        col.kind === 'work'
-      ) {
+      if (col.kind === 'stage' || col.kind === 'publish' || col.kind === 'work') {
         setStageQuickPopover(null);
-        setActiveTextEdit(null);
         setActivePopover({
           kind: col.kind,
           taskId: task.id,
@@ -2418,14 +2583,8 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         return;
       }
 
-      if (
-        col.kind === 'stage' ||
-        col.kind === 'priority' ||
-        col.kind === 'publish' ||
-        col.kind === 'work'
-      ) {
+      if (col.kind === 'stage' || col.kind === 'publish' || col.kind === 'work') {
         setStageQuickPopover(null);
-        setActiveTextEdit(null);
         setActivePopover({
           kind: col.kind,
           taskId: task.id,
@@ -2532,14 +2691,22 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     [visualActiveTasks, columnDefs],
   );
 
-  // 键盘 Enter / F2 / 直接键入字符进入单元格编辑
+  // 仅对只读定制业务格（工序 / 发布 / 作品 / 资源）响应 Enter / F2 打开业务 Popover；
+  // 所有普通单元格（文本 / 多行 / 日期 / 链接 / 优先级）的 Enter / F2 / 直接键入 / Tab / Esc 全部交由 Grid 原生 EditorContainer 与 useKeyboardSelection 统一处理
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.isComposing) return;
-      if (activeTextEdit || activePopover || headerMenuTarget || addColOpen || rowContextMenu) {
+      if (e.isComposing || e.defaultPrevented) return;
+      if (
+        gridRef.current?.isEditing() ||
+        activePopover ||
+        headerMenuTarget ||
+        addColOpen ||
+        rowContextMenu
+      ) {
         return;
       }
       if (!selectedCell) return;
+      if (e.key !== 'Enter' && e.key !== 'F2') return;
 
       const target = e.target as HTMLElement | null;
       if (target) {
@@ -2566,23 +2733,16 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
       const rowIndex = visualActiveTasks.findIndex((t) => t.id === selectedCell.taskId);
       if (colIndex === -1 || rowIndex === -1) return;
 
-      if (e.key === 'Enter' || e.key === 'F2') {
-        e.preventDefault();
-        openEditorForCell(colIndex, rowIndex);
-        return;
-      }
-
       const col = columnDefs[colIndex];
       if (
-        col?.isTextCell &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        e.key.length === 1 &&
-        e.key !== ' '
+        col &&
+        (col.kind === 'stage' ||
+          col.kind === 'publish' ||
+          col.kind === 'work' ||
+          col.kind === 'files')
       ) {
         e.preventDefault();
-        openEditorForCell(colIndex, rowIndex, e.key);
+        openEditorForCell(colIndex, rowIndex);
       }
     };
 
@@ -2590,7 +2750,6 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     selectedCell,
-    activeTextEdit,
     activePopover,
     headerMenuTarget,
     addColOpen,
@@ -2599,6 +2758,201 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     visualActiveTasks,
     openEditorForCell,
   ]);
+
+  // 原生剪贴板复制（支持多格选区导出为标准 TSV，与 Excel / 飞书多维表格互通）
+  const handleCopy = useCallback(
+    (selection: CombinedSelection, e: React.ClipboardEvent) => {
+      if (selection.type !== SelectionRegionType.Cells) return;
+      const [start, end] = selection.serialize();
+      if (!start || !end) return;
+      const minCol = Math.min(start[0], end[0]);
+      const maxCol = Math.max(start[0], end[0]);
+      const minRow = Math.min(start[1], end[1]);
+      const maxRow = Math.max(start[1], end[1]);
+
+      const escapeTsv = (val: string) =>
+        /[\t\r\n"]/.test(val) ? `"${val.replace(/"/g, '""')}"` : val;
+
+      const lines: string[] = [];
+      for (let r = minRow; r <= maxRow; r++) {
+        const task = visualActiveTasks[r];
+        if (!task) continue;
+        const rowCells: string[] = [];
+        for (let c = minCol; c <= maxCol; c++) {
+          const col = columnDefs[c];
+          if (!col) {
+            rowCells.push('');
+            continue;
+          }
+          let text = '';
+          if (col.kind === 'title') text = task.title;
+          else if (col.kind === 'divisionNote') text = task.divisionNote;
+          else if (col.kind === 'priority') text = PRIORITY_LABELS[task.priority];
+          else if (col.kind === 'work') {
+            text = task.workId ? (workMap.get(task.workId)?.name ?? '') : '';
+          } else if (col.kind === 'publish') {
+            const eff = getEffectivePublishInfo(
+              task,
+              task.workId ? (workMap.get(task.workId) ?? null) : null,
+            );
+            text = PUBLISH_STATUS_LABELS[eff.publishStatus];
+          } else if (col.kind === 'stage' && col.columnConfig) {
+            const sc = getEffectiveStageCell(task, col.columnConfig.id);
+            const names = sc.assignees.map((a) =>
+              a.type === 'user' ? (userMap.get(a.userId) ?? '未知用户') : a.name,
+            );
+            text = names.length > 0 ? names.join('、') : STAGE_STATUS_LABELS[sc.status];
+          } else if (col.kind === 'custom') {
+            text = task.customValues[col.id] ?? '';
+          }
+          rowCells.push(escapeTsv(text));
+        }
+        lines.push(rowCells.join('\t'));
+      }
+
+      e.preventDefault();
+      e.clipboardData.setData('text/plain', lines.join('\n'));
+    },
+    [visualActiveTasks, columnDefs, workMap, userMap],
+  );
+
+  // 原生剪贴板粘贴（支持多格 TSV 批量写入普通单元格）
+  const handlePaste = useCallback(
+    (selection: CombinedSelection, e: React.ClipboardEvent) => {
+      if (selection.type !== SelectionRegionType.Cells) return;
+      const [start, end] = selection.serialize();
+      if (!start || !end) return;
+      const raw = e.clipboardData.getData('text/plain');
+      if (!raw) return;
+      e.preventDefault();
+
+      // RFC-4180 风格 TSV 解析（支持单元格内带引号换行）
+      const rows: string[][] = [];
+      let curRow: string[] = [];
+      let curCell = '';
+      let inQuotes = false;
+      for (let i = 0; i < raw.length; i++) {
+        const ch = raw[i];
+        if (inQuotes) {
+          if (ch === '"' && raw[i + 1] === '"') {
+            curCell += '"';
+            i++;
+          } else if (ch === '"') {
+            inQuotes = false;
+          } else {
+            curCell += ch;
+          }
+        } else if (ch === '"' && curCell.length === 0) {
+          inQuotes = true;
+        } else if (ch === '\t') {
+          curRow.push(curCell);
+          curCell = '';
+        } else if (ch === '\r' && raw[i + 1] === '\n') {
+          curRow.push(curCell);
+          rows.push(curRow);
+          curRow = [];
+          curCell = '';
+          i++;
+        } else if (ch === '\n' || ch === '\r') {
+          curRow.push(curCell);
+          rows.push(curRow);
+          curRow = [];
+          curCell = '';
+        } else {
+          curCell += ch;
+        }
+      }
+      curRow.push(curCell);
+      if (curRow.length > 1 || curRow[0] !== '') {
+        rows.push(curRow);
+      }
+      if (rows.length === 0) return;
+
+      const startCol = Math.min(start[0], end[0]);
+      const startRow = Math.min(start[1], end[1]);
+      const patches = new Map<string, Record<string, unknown>>();
+
+      for (let dr = 0; dr < rows.length; dr++) {
+        const task = visualActiveTasks[startRow + dr];
+        if (!task) break;
+        const pastedCols = rows[dr] ?? [];
+        for (let dc = 0; dc < pastedCols.length; dc++) {
+          const col = columnDefs[startCol + dc];
+          if (!col) break;
+          const val = (pastedCols[dc] ?? '').trim();
+          const patch = patches.get(task.id) ?? {};
+
+          if (col.kind === 'title') {
+            if (val && val !== task.title) {
+              patch.title = val;
+              patches.set(task.id, patch);
+            }
+          } else if (col.kind === 'divisionNote') {
+            if (val !== task.divisionNote) {
+              patch.divisionNote = val;
+              patches.set(task.id, patch);
+            }
+          } else if (col.kind === 'priority') {
+            const matched = PRIORITIES.find((p) => p === val || PRIORITY_LABELS[p] === val);
+            if (matched && matched !== task.priority) {
+              patch.priority = matched;
+              patches.set(task.id, patch);
+            }
+          } else if (col.kind === 'custom') {
+            const nextCustom = val || null;
+            if ((task.customValues[col.id] ?? null) !== nextCustom) {
+              const prevCv =
+                (patch.customValues as Record<string, string | null> | undefined) ?? {};
+              patch.customValues = { ...prevCv, [col.id]: nextCustom };
+              patches.set(task.id, patch);
+            }
+          }
+        }
+      }
+
+      for (const [taskId, patch] of patches.entries()) {
+        void onPatchTask(taskId, patch, undefined, true);
+      }
+    },
+    [visualActiveTasks, columnDefs, onPatchTask],
+  );
+
+  // 原生 Delete / Backspace 批量清空选中的普通单元格（跳过必填标题与定制业务格）
+  const handleDelete = useCallback(
+    (selection: CombinedSelection) => {
+      if (selection.type !== SelectionRegionType.Cells) return;
+      const [start, end] = selection.serialize();
+      if (!start || !end) return;
+      const minCol = Math.min(start[0], end[0]);
+      const maxCol = Math.max(start[0], end[0]);
+      const minRow = Math.min(start[1], end[1]);
+      const maxRow = Math.max(start[1], end[1]);
+
+      const patches = new Map<string, Record<string, unknown>>();
+      for (let r = minRow; r <= maxRow; r++) {
+        const task = visualActiveTasks[r];
+        if (!task) continue;
+        for (let c = minCol; c <= maxCol; c++) {
+          const col = columnDefs[c];
+          if (!col) continue;
+          const patch = patches.get(task.id) ?? {};
+          if (col.kind === 'divisionNote' && task.divisionNote !== '') {
+            patch.divisionNote = '';
+            patches.set(task.id, patch);
+          } else if (col.kind === 'custom' && task.customValues[col.id]) {
+            const prevCv = (patch.customValues as Record<string, string | null> | undefined) ?? {};
+            patch.customValues = { ...prevCv, [col.id]: null };
+            patches.set(task.id, patch);
+          }
+        }
+      }
+
+      for (const [taskId, patch] of patches.entries()) {
+        void onPatchTask(taskId, patch, undefined, true);
+      }
+    },
+    [visualActiveTasks, columnDefs, onPatchTask],
+  );
 
   // 根据文本列（含横向合并的单行独立作品标题）内容长度自动计算动态行高（1行=36px，2行=54px，3行=72px）
   const { customRowHeights, customRowHeightsKey } = useMemo(() => {
@@ -2703,12 +3057,19 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
       const nextTask = visualActiveTasks[nextR];
       const nextCol = columnDefs[nextC];
       if (!nextTask || !nextCol) return;
+      gridRef.current?.setSelection(
+        new CombinedSelection(SelectionRegionType.Cells, [
+          [nextC, nextR],
+          [nextC, nextR],
+        ]),
+      );
       gridRef.current?.setActiveCell([nextC, nextR]);
       gridRef.current?.scrollToItem([nextC, nextR]);
       onSelectCell(nextTask.id, nextCol.id);
     },
     [visualActiveTasks, columnDefs, onSelectCell],
   );
+  moveSelectionAfterEditRef.current = moveSelectionAfterEdit;
 
   // 计算可见作品大标题横幅坐标
   const workBlockById = useMemo(() => {
@@ -2793,36 +3154,6 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     return result;
   }, [layoutTick, peers, columnDefs, visualActiveTasks]);
 
-  const activeTextTask = activeTextEdit
-    ? (visualActiveTasks.find((t) => t.id === activeTextEdit.taskId) ?? null)
-    : null;
-  const activeTextCol = activeTextEdit ? (columnDefs[activeTextEdit.colIndex] ?? null) : null;
-  const activeTextBounds = useMemo(() => {
-    void layoutTick;
-    if (!activeTextEdit) return null;
-    const bounds =
-      gridRef.current?.getCellBounds([activeTextEdit.colIndex, activeTextEdit.rowIndex]) ?? null;
-    if (!bounds) return null;
-    if (
-      hasWorkColumn &&
-      activeTextCol?.kind === 'title' &&
-      activeTextTask &&
-      !activeTextTask.workId
-    ) {
-      const col0 = gridRef.current?.getCellBounds([0, activeTextEdit.rowIndex]);
-      const col1 = gridRef.current?.getCellBounds([1, activeTextEdit.rowIndex]);
-      if (col0 && col1) {
-        return {
-          x: col0.x,
-          y: col0.y,
-          width: col1.x + col1.width - col0.x,
-          height: col0.height,
-        };
-      }
-    }
-    return bounds;
-  }, [layoutTick, activeTextEdit, hasWorkColumn, activeTextCol, activeTextTask]);
-
   const activePopoverTask = activePopover
     ? (visualActiveTasks.find((t) => t.id === activePopover.taskId) ?? null)
     : null;
@@ -2862,7 +3193,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
 
     lastHandledStageReqNonceRef.current = openStageResourcesRequest.nonce;
     setActivePopover(null);
-    setActiveTextEdit(null);
+    gridRef.current?.setEditing(false);
     gridRef.current?.scrollToItem([colIndex, rowIndex]);
     gridRef.current?.setActiveCell([colIndex, rowIndex]);
     setStageQuickPopover({
@@ -3298,7 +3629,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
             scrollBufferY={48}
             freezeColumnCount={isNarrow || columnDefs.length === 0 ? 0 : hasWorkColumn ? 2 : 1}
             isTouchDevice={isNarrow}
-            isMultiSelectionEnable={false}
+            isMultiSelectionEnable
             rowIndexVisible
             rowControls={
               dragEnabled
@@ -3312,6 +3643,11 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
             collaborators={collaborators}
             highlightedRowIndex={highlightedRowIndex}
             getCellContent={getCellContent}
+            onCellEdited={handleCellEdited}
+            onEditingChanged={handleEditingChanged}
+            onCopy={handleCopy}
+            onPaste={handlePaste}
+            onDelete={handleDelete}
             onItemClick={handleItemClick}
             onCellDblClick={handleCellDblClick}
             onSelectionChanged={handleSelectionChanged}
@@ -3627,82 +3963,6 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
           })}
         </div>
 
-        {/* 文本/日期/链接单元格 DOM 内联编辑浮层（严格保留中文 IME 与并发冲突浮条） */}
-        {activeTextEdit && activeTextTask && activeTextCol && activeTextBounds && (
-          <CanvasInlineTextOverlay
-            key={`${activeTextEdit.taskId}:${activeTextEdit.columnKey}`}
-            taskId={activeTextEdit.taskId}
-            columnKey={activeTextEdit.columnKey}
-            initialValue={
-              activeTextCol.kind === 'title'
-                ? activeTextTask.title
-                : activeTextCol.kind === 'divisionNote'
-                  ? activeTextTask.divisionNote
-                  : (activeTextTask.customValues[activeTextCol.id] ?? '')
-            }
-            initialChar={activeTextEdit.initialChar}
-            inputType={
-              activeTextCol.columnConfig?.type === 'date'
-                ? 'date'
-                : activeTextCol.columnConfig?.type === 'link'
-                  ? 'link'
-                  : 'text'
-            }
-            multiline={
-              activeTextCol.kind === 'title'
-                ? activeTextBounds.height > 44 || activeTextTask.title.includes('\n')
-                : activeTextCol.kind === 'divisionNote'
-                  ? activeTextTask.divisionNote.includes('\n')
-                  : activeTextCol.columnConfig?.type === 'text' &&
-                    (isFreeTable ||
-                      (activeTextTask.customValues[activeTextCol.id] ?? '').includes('\n'))
-            }
-            required={activeTextCol.kind === 'title'}
-            rect={activeTextBounds}
-            remoteConflict={
-              textConflicts.get(`${activeTextEdit.taskId}:${activeTextEdit.columnKey}`) ?? null
-            }
-            onClearConflict={() =>
-              onClearTextConflict(`${activeTextEdit.taskId}:${activeTextEdit.columnKey}`)
-            }
-            onAcceptRemote={(val) =>
-              onAcceptRemoteField(activeTextEdit.taskId, activeTextEdit.columnKey, val)
-            }
-            onCommit={(nextVal, baseVal, force) => {
-              if (activeTextCol.kind === 'title') {
-                return onPatchTask(
-                  activeTextEdit.taskId,
-                  { title: nextVal },
-                  { title: baseVal },
-                  force,
-                );
-              }
-              if (activeTextCol.kind === 'divisionNote') {
-                return onPatchTask(
-                  activeTextEdit.taskId,
-                  { divisionNote: nextVal },
-                  { divisionNote: baseVal },
-                  force,
-                );
-              }
-              return onPatchTask(
-                activeTextEdit.taskId,
-                { customValues: { [activeTextCol.id]: nextVal || null } },
-                { customValues: { [activeTextCol.id]: baseVal || null } },
-                force,
-              );
-            }}
-            onClose={(moveAfter) => {
-              const { colIndex, rowIndex, taskId, columnKey } = activeTextEdit;
-              setActiveTextEdit(null);
-              onSetEditingFocus(taskId, columnKey, false);
-              if (moveAfter) {
-                moveSelectionAfterEdit(colIndex, rowIndex, moveAfter);
-              }
-            }}
-          />
-        )}
-
         {/* 锚定工序格 Popover */}
         {activePopover?.kind === 'stage' &&
           activePopoverTask &&
@@ -3877,27 +4137,6 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
               />
             );
           })()}
-
-        {/* 锚定优先级 Popover */}
-        {activePopover?.kind === 'priority' && activePopoverTask && activePopoverBounds && (
-          <AnchoredPriorityPopover
-            key={`${activePopover.taskId}:priority`}
-            anchorRect={activePopoverBounds}
-            current={activePopoverTask.priority}
-            onSelect={(next) =>
-              onPatchTask(
-                activePopoverTask.id,
-                { priority: next },
-                { priority: activePopoverTask.priority },
-                true,
-              )
-            }
-            onClose={() => {
-              onSetEditingFocus(activePopoverTask.id, 'priority', false);
-              setActivePopover(null);
-            }}
-          />
-        )}
 
         {/* 锚定作品列 Popover（当用户在字段显隐中开启作品列时） */}
         {activePopover?.kind === 'work' && activePopoverTask && activePopoverBounds && (

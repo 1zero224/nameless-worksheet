@@ -37,9 +37,9 @@ import {
 } from './interface';
 import type { ISpriteMap, CombinedSelection, IIndicesMap } from './managers';
 import { CoordinateManager, SpriteManager, ImageManager } from './managers';
-import type { ICell, IInnerCell } from './renderers';
+import { getCellRenderer, type ICell, type IInnerCell } from './renderers';
 import { TouchLayer } from './TouchLayer';
-import { getMaxFreezeColumnCount, getRowControlExtraWidth } from './utils';
+import { getMaxFreezeColumnCount, getRowControlExtraWidth, measuredCanvas } from './utils';
 
 export interface IGridExternalProps {
   theme?: Partial<IGridTheme>;
@@ -106,6 +106,7 @@ export interface IGridExternalProps {
   onDelete?: (selection: CombinedSelection) => void;
   onCellEdited?: (cell: ICellItem, newValue: IInnerCell) => void;
   onCellDblClick?: (cell: ICellItem) => void;
+  onEditingChanged?: (isEditing: boolean, activeCell: ICellItem | null) => void;
   onSelectionChanged?: (selection: CombinedSelection) => void;
   onVisibleRegionChanged?: (rect: IRectangle) => void;
   onCollapsedGroupChanged?: (collapsedGroupIds: Set<string>) => void;
@@ -195,6 +196,7 @@ export interface IGridRef {
   setColumnLoadings: (columnLoadings: IColumnLoading[]) => void;
   setCellErrors: (cellErrors: ICellError[]) => void;
   isEditing: () => boolean | undefined;
+  setEditing: (editing: boolean) => void;
   getGroupHeadersLayout: () => Array<{
     id: string;
     y: number;
@@ -264,6 +266,7 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
     onRowOrdered,
     onCellEdited,
     onCellDblClick,
+    onEditingChanged,
     onColumnAppend,
     onColumnResize,
     onColumnOrdered,
@@ -357,6 +360,9 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
     },
     isEditing: () => {
       return interactionLayerRef.current?.isEditing();
+    },
+    setEditing: (editing: boolean) => {
+      interactionLayerRef.current?.setEditing(editing);
     },
     getGroupHeadersLayout: () => {
       const { scrollTop } = latestScrollRef.current;
@@ -659,8 +665,28 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
       return null;
     }
 
+    const cell = getCellContent([activeColumnIndex, activeRowIndex]);
+    const cellRenderer = getCellRenderer(cell.type);
     const originWidth = coordInstance.getColumnWidth(activeColumnIndex);
     const originHeight = coordInstance.getRowHeight(real2RowIndex(activeRowIndex));
+
+    if (cellRenderer?.measure && measuredCanvas?.ctx != null) {
+      const { width, height, totalHeight } = cellRenderer.measure(cell as never, {
+        theme,
+        ctx: measuredCanvas.ctx,
+        width: originWidth,
+        height: originHeight,
+      });
+      return {
+        rowIndex: activeRowIndex,
+        columnIndex: activeColumnIndex,
+        width,
+        height,
+        totalHeight,
+        scrollTop: 0,
+        scrollEnable: totalHeight > height,
+      };
+    }
 
     return {
       rowIndex: activeRowIndex,
@@ -671,7 +697,7 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
       scrollTop: 0,
       scrollEnable: false,
     };
-  }, [activeColumnIndex, activeRowIndex, coordInstance, real2RowIndex]);
+  }, [activeColumnIndex, activeRowIndex, coordInstance, theme, getCellContent, real2RowIndex]);
 
   const scrollEnable =
     hoverRegionType !== RegionType.None &&
@@ -849,6 +875,7 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
             onRowOrdered={onRowOrdered}
             onCellEdited={onCellEdited}
             onCellDblClick={onCellDblClick}
+            onEditingChanged={onEditingChanged}
             onContextMenu={onContextMenu}
             onColumnAppend={onColumnAppend}
             onColumnResize={onColumnResize}

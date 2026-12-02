@@ -162,6 +162,7 @@ export const EditorContainerBase: ForwardRefRenderFunction<
   useKeyboardSelection({
     editorRef,
     isEditing,
+    isReadonly: Boolean(readonly && !enableReadonlyCustomEditor),
     activeCell,
     selection,
     coordInstance,
@@ -309,6 +310,7 @@ export const EditorContainerBase: ForwardRefRenderFunction<
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (!activeCell || isEditing) return;
+    if (readonly && !enableReadonlyCustomEditor) return;
     if (!isPrintableKey(event.nativeEvent)) return;
     if (NO_EDITING_CELL_TYPES.has(cellType)) return;
 
@@ -379,7 +381,7 @@ export const EditorContainerBase: ForwardRefRenderFunction<
         // measured off that same LTR frame — while everything drawn inside the
         // box follows the document again.
         dir={uiDir}
-        className="absolute z-10"
+        className={editingEnable ? 'absolute z-30' : 'absolute z-10'}
         style={{
           top: rect.y,
           left: rect.x,

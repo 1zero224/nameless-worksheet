@@ -15,11 +15,13 @@ interface ISelectionKeyboardProps
     | 'onCellActivated'
   > {
   editorRef: React.MutableRefObject<IEditorRef | null>;
+  isReadonly?: boolean;
 }
 
 export const useKeyboardSelection = (props: ISelectionKeyboardProps) => {
   const {
     isEditing,
+    isReadonly,
     activeCell,
     coordInstance,
     selection,
@@ -39,7 +41,7 @@ export const useKeyboardSelection = (props: ISelectionKeyboardProps) => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
+      if (e.isComposing || e.defaultPrevented) return;
 
       const target = e.target as HTMLElement | null;
       if (target) {
@@ -148,6 +150,7 @@ export const useKeyboardSelection = (props: ISelectionKeyboardProps) => {
 
       // F2 / Delete / Backspace
       if (!isEditing && key === 'F2') {
+        if (isReadonly) return;
         e.preventDefault();
         setEditing(true);
         return;
@@ -158,7 +161,8 @@ export const useKeyboardSelection = (props: ISelectionKeyboardProps) => {
       }
 
       // Enter
-      if (key === 'Enter') {
+      if (key === 'Enter' && !e.shiftKey) {
+        if (!isEditing && isReadonly) return;
         e.preventDefault();
         if (isEditing) {
           const base = selection.ranges[0];
@@ -202,6 +206,7 @@ export const useKeyboardSelection = (props: ISelectionKeyboardProps) => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     isEditing,
+    isReadonly,
     activeCell,
     coordInstance,
     selection,

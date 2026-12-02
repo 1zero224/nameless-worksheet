@@ -619,6 +619,7 @@ export const drawActiveCell = (ctx: CanvasRenderingContext2D, props: ILayoutDraw
     real2RowIndex,
     getLinearRow,
     getCellContent,
+    isEditing,
   } = props;
 
   if (activeCellBound == null) return;
@@ -670,39 +671,56 @@ export const drawActiveCell = (ctx: CanvasRenderingContext2D, props: ILayoutDraw
   const cellScrollState = getCellScrollState(activeCellBound);
   const { scrollBarHeight, scrollBarScrollTop, contentScrollTop } = cellScrollState;
 
-  ctx.save();
-  ctx.beginPath();
-
-  if (activeCellBound.scrollEnable) {
-    ctx.restore();
+  if (!isEditing) {
     ctx.save();
     ctx.beginPath();
-    ctx.rect(x, y + 1, width, height - 1);
+
+    if (activeCellBound.scrollEnable) {
+      ctx.translate(0, scrollBarScrollTop);
+
+      drawRect(ctx, {
+        x: x + width - cellScrollBarWidth - cellScrollBarPaddingX,
+        y: y + cellScrollBarPaddingY,
+        width: cellScrollBarWidth,
+        height: scrollBarHeight,
+        fill: scrollBarBg,
+        radius: cellScrollBarWidth / 2,
+      });
+
+      ctx.restore();
+      ctx.save();
+      ctx.beginPath();
+    }
+
+    ctx.rect(x + 1, y + 1, Math.max(0, width - 1), Math.max(0, height - 1));
     ctx.clip();
-    ctx.translate(0, -contentScrollTop);
+
+    if (activeCellBound.scrollEnable) {
+      ctx.translate(0, -contentScrollTop);
+    }
+
+    drawCellContent(ctx, {
+      x: x + 0.5,
+      y: y + 0.5,
+      width,
+      height,
+      rowIndex: activeRowIndex,
+      columnIndex,
+      // The content is translated by contentScrollTop above, so the pointer is
+      // shifted into content space for renderers that hit-test while drawing
+      hoverCellPosition:
+        hoverRowIndex === activeRowIndex && hoverColumnIndex === columnIndex && hoverCellPosition
+          ? [hoverCellPosition[0], hoverCellPosition[1] + contentScrollTop]
+          : null,
+      getCellContent,
+      isActive: true,
+      imageManager,
+      spriteManager,
+      theme,
+    });
+
+    ctx.restore();
   }
-
-  drawCellContent(ctx, {
-    x: x + 0.5,
-    y: y + 0.5,
-    width,
-    height,
-    rowIndex: activeRowIndex,
-    columnIndex,
-    // The content is translated by contentScrollTop above, so the pointer is
-    // shifted into content space for renderers that hit-test while drawing
-    hoverCellPosition:
-      hoverRowIndex === activeRowIndex && hoverColumnIndex === columnIndex && hoverCellPosition
-        ? [hoverCellPosition[0], hoverCellPosition[1] + contentScrollTop]
-        : null,
-    getCellContent,
-    isActive: true,
-    imageManager,
-    spriteManager,
-    theme,
-  });
-
-  ctx.restore();
   ctx.restore();
 };
 

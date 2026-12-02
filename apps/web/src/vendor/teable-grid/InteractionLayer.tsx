@@ -98,6 +98,7 @@ export interface IInteractionLayerProps extends Omit<
 
 export interface IInteractionLayerRef {
   isEditing: () => boolean;
+  setEditing: (editing: boolean) => void;
   resetState: () => void;
   setSelection: (selection: CombinedSelection) => void;
 }
@@ -165,6 +166,7 @@ export const InteractionLayerBase: ForwardRefRenderFunction<
     onRowOrdered,
     onCellEdited,
     onCellDblClick,
+    onEditingChanged,
     onSelectionChanged,
     onColumnFreeze,
     onColumnFreezeFailed,
@@ -188,6 +190,7 @@ export const InteractionLayerBase: ForwardRefRenderFunction<
 
   useImperativeHandle(ref, () => ({
     isEditing: () => isEditing,
+    setEditing: (editing: boolean) => setEditing(editing),
     resetState,
     setSelection: (selection: CombinedSelection) => {
       const { type, ranges } = selection;
@@ -235,6 +238,10 @@ export const InteractionLayerBase: ForwardRefRenderFunction<
   const [hoverCellPosition, setHoverCellPosition] = useState<ICellPosition | null>(null);
   const [cursor, setCursor] = useState('default');
   const [isEditing, setEditing] = useState(false);
+
+  useEffect(() => {
+    onEditingChanged?.(isEditing, activeCell);
+  }, [isEditing, activeCell, onEditingChanged]);
 
   const { containerHeight, freezeColumnCount } = coordInstance;
   const { scrollTop, scrollLeft, isScrolling } = scrollState;
@@ -872,9 +879,10 @@ export const InteractionLayerBase: ForwardRefRenderFunction<
   useEventListener('mouseup', onMouseUp, isInteracting ? window : stageRef.current, true);
 
   const onClickAway = useCallback(() => {
+    if (!isEditing) return;
     setEditing(false);
     editorContainerRef.current?.saveValue?.();
-  }, [setEditing]);
+  }, [isEditing, setEditing]);
 
   useEffect(() => {
     const handler = (event: Event) => {
@@ -965,11 +973,11 @@ export const InteractionLayerBase: ForwardRefRenderFunction<
         />
       </div>
 
-      {activeCellBound?.scrollEnable && (
+      {activeCellBound?.scrollEnable && !isEditing && (
         <CellScroller
           ref={cellScrollerRef}
           style={{
-            top: coordInstance.getRowOffset(activeCellBound.rowIndex) + 4,
+            top: coordInstance.getRowOffset(real2RowIndex(activeCellBound.rowIndex)) - scrollTop + 4,
             left:
               coordInstance.getColumnRelativeOffset(activeCellBound.columnIndex + 1, scrollLeft) -
               10,
