@@ -845,6 +845,10 @@ function CanvasInlineTextOverlay({
       const el = useTextarea ? textareaRef.current : inputRef.current;
       if (!el) return;
       el.focus();
+      if (useTextarea && !required && el instanceof HTMLTextAreaElement) {
+        el.style.height = 'auto';
+        el.style.height = `${Math.max(rect.height, Math.min(el.scrollHeight + 2, 220))}px`;
+      }
       if (initialChar !== undefined && inputType !== 'date') {
         const len = el.value.length;
         el.setSelectionRange(len, len);
@@ -852,7 +856,7 @@ function CanvasInlineTextOverlay({
         el.select();
       }
     });
-  }, [initialChar, inputType, useTextarea]);
+  }, [initialChar, inputType, useTextarea, required, rect.height]);
 
   const commitValue = async (force: boolean, moveAfter?: 'down' | 'right' | 'left') => {
     if (savingRef.current) return;
@@ -921,14 +925,17 @@ function CanvasInlineTextOverlay({
     }
   };
 
+  const isMultilineExpanded = useTextarea && !required;
+  const editorWidth = isMultilineExpanded ? Math.max(rect.width, 260) : rect.width;
+
   return (
     <div
       data-testid={`canvas-editor-${taskId}-${columnKey}`}
       style={{
         left: rect.x,
         top: rect.y,
-        width: rect.width,
-        height: rect.height,
+        width: editorWidth,
+        ...(isMultilineExpanded ? { minHeight: rect.height } : { height: rect.height }),
       }}
       className="pointer-events-auto absolute z-30"
     >
@@ -940,7 +947,13 @@ function CanvasInlineTextOverlay({
           value={draft}
           disabled={saving}
           onMouseDown={(e) => e.stopPropagation()}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            if (isMultilineExpanded) {
+              e.target.style.height = 'auto';
+              e.target.style.height = `${Math.max(rect.height, Math.min(e.target.scrollHeight + 2, 220))}px`;
+            }
+          }}
           onCompositionStart={() => {
             isComposingRef.current = true;
           }}
@@ -953,8 +966,12 @@ function CanvasInlineTextOverlay({
             void commitValue(false);
           }}
           aria-label={`编辑 ${columnKey}`}
-          title={required ? 'Enter 保存' : 'Shift+Enter 换行，Enter 保存'}
-          className="block h-full w-full resize-none overflow-y-auto rounded-none bg-white px-2.5 py-[7px] text-[13px] leading-[22px] text-zinc-950 ring-2 ring-inset ring-blue-600 outline-none"
+          className={cn(
+            'block w-full resize-none overflow-y-auto bg-white px-2.5 py-[7px] text-[13px] leading-[22px] text-zinc-950 outline-none',
+            isMultilineExpanded
+              ? 'min-h-full rounded-[2px] shadow-lg ring-2 ring-blue-600'
+              : 'h-full rounded-none ring-2 ring-inset ring-blue-600',
+          )}
         />
       ) : (
         <input

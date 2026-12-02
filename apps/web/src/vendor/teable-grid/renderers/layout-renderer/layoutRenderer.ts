@@ -674,17 +674,6 @@ export const drawActiveCell = (ctx: CanvasRenderingContext2D, props: ILayoutDraw
   ctx.beginPath();
 
   if (activeCellBound.scrollEnable) {
-    ctx.translate(0, scrollBarScrollTop);
-
-    drawRect(ctx, {
-      x: x + width - cellScrollBarWidth - cellScrollBarPaddingX,
-      y: y + cellScrollBarPaddingY,
-      width: cellScrollBarWidth,
-      height: scrollBarHeight,
-      fill: scrollBarBg,
-      radius: cellScrollBarWidth / 2,
-    });
-
     ctx.restore();
     ctx.save();
     ctx.beginPath();
