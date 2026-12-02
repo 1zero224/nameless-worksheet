@@ -110,9 +110,18 @@ import {
   SelectionRegionType,
 } from '@/vendor/teable-grid/index.js';
 
+export type GridDisplaySection = 'published' | 'shelved' | 'normal';
+
 export type GridDisplayBlock =
-  | { kind: 'standalone'; key: string; tasks: TaskDetail[] }
-  | { kind: 'work'; key: string; work: Work; tasks: TaskDetail[]; isEmptyPending: boolean };
+  | { kind: 'standalone'; key: string; tasks: TaskDetail[]; section?: GridDisplaySection }
+  | {
+      kind: 'work';
+      key: string;
+      work: Work;
+      tasks: TaskDetail[];
+      isEmptyPending: boolean;
+      section?: GridDisplaySection;
+    };
 
 export interface CanvasColumnDef {
   id: string;
@@ -167,13 +176,6 @@ function getMeasureCtx(): CanvasRenderingContext2D | null {
       '400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
   }
   return cachedMeasureCtx;
-}
-
-function isTextOverflowingCell(text: string, cellWidth: number): boolean {
-  if (!text || text.length < 6) return false;
-  const ctx = getMeasureCtx();
-  if (!ctx) return text.length * 13 > cellWidth - 16;
-  return ctx.measureText(text).width > cellWidth - 18;
 }
 
 /** 估算文本在给定可用宽度下自动换行后的行数（最多 3 行，避免极端长链接撑爆行高） */
@@ -1809,15 +1811,6 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     x: number;
     y: number;
   } | null>(null);
-  const [hoveredCell, setHoveredCell] = useState<ICellItem | null>(null);
-
-  useEffect(() => {
-    const el = canvasHostRef.current;
-    if (!el) return;
-    const onLeave = () => setHoveredCell(null);
-    el.addEventListener('mouseleave', onLeave);
-    return () => el.removeEventListener('mouseleave', onLeave);
-  }, []);
 
   useEffect(() => {
     const onResize = () => {
@@ -1977,11 +1970,55 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
   const showPublishedRow = !isFreeTable && totalPublishedCount > 0;
   const showShelvedRow = !isFreeTable && totalShelvedCount > 0;
 
+  const normalTaskCount = useMemo(() => {
+    let count = 0;
+    for (const b of displayBlocks) {
+      if ((b.section ?? 'normal') === 'normal') {
+        count += b.tasks.length;
+      }
+    }
+    return count;
+  }, [displayBlocks]);
+
   // 原生 LinearRowType.Group 行序列：
-  // 展开且有任务的作品直接以左侧「作品」列纵向合并单元格呈现，所有展开行合并为连续 Row（行号连续、无空白间隔带）；
-  // 仅折叠或 0 任务的作品占单行紧凑横幅。
+  // 按「已发布 -> 已搁置 -> 未发布（正常）」分块组织，每块内展开且有任务的作品直接以左侧「作品」列纵向合并呈现，
+  // 块与块之间由对应的折叠/分组横幅分隔，使各分区的行号独立从 1 开始计算。
   const groupPoints = useMemo<IGroupPoint[]>(() => {
     const pts: IGroupPoint[] = [];
+    const publishedBlocks = displayBlocks.filter((b) => b.section === 'published');
+    const shelvedBlocks = displayBlocks.filter((b) => b.section === 'shelved');
+    const normalBlocks = displayBlocks.filter((b) => (b.section ?? 'normal') === 'normal');
+
+    let pendingRowCount = 0;
+    const flushRows = () => {
+      if (pendingRowCount > 0) {
+        pts.push({ type: LinearRowType.Row, count: pendingRowCount });
+        pendingRowCount = 0;
+      }
+    };
+    const emitBlocks = (blocks: GridDisplayBlock[]) => {
+      for (const block of blocks) {
+        if (block.kind === 'standalone') {
+          pendingRowCount += block.tasks.length;
+        } else {
+          const isCollapsed = collapsedWorkIds.has(block.work.id);
+          if (!isCollapsed && block.tasks.length > 0) {
+            pendingRowCount += block.tasks.length;
+          } else {
+            flushRows();
+            pts.push({
+              type: LinearRowType.Group,
+              id: block.work.id,
+              depth: 0,
+              value: block.work,
+              isCollapsed,
+            });
+          }
+        }
+      }
+      flushRows();
+    };
+
     if (showPublishedRow) {
       pts.push({
         type: LinearRowType.Group,
@@ -1990,7 +2027,11 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         value: null,
         isCollapsed: false,
       });
+      if (publishedExpanded && publishedBlocks.length > 0) {
+        emitBlocks(publishedBlocks);
+      }
     }
+
     if (showShelvedRow) {
       pts.push({
         type: LinearRowType.Group,
@@ -1999,36 +2040,25 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         value: null,
         isCollapsed: false,
       });
-    }
-    let pendingRowCount = 0;
-    const flushRows = () => {
-      if (pendingRowCount > 0) {
-        pts.push({ type: LinearRowType.Row, count: pendingRowCount });
-        pendingRowCount = 0;
-      }
-    };
-    for (let idx = 0; idx < displayBlocks.length; idx++) {
-      const block = displayBlocks[idx];
-      if (!block) continue;
-      if (block.kind === 'standalone') {
-        pendingRowCount += block.tasks.length;
-      } else {
-        const isCollapsed = collapsedWorkIds.has(block.work.id);
-        if (!isCollapsed && block.tasks.length > 0) {
-          pendingRowCount += block.tasks.length;
-        } else {
-          flushRows();
-          pts.push({
-            type: LinearRowType.Group,
-            id: block.work.id,
-            depth: 0,
-            value: block.work,
-            isCollapsed,
-          });
-        }
+      if (shelvedExpanded && shelvedBlocks.length > 0) {
+        emitBlocks(shelvedBlocks);
       }
     }
-    flushRows();
+
+    const hasExpandedArchive =
+      (showPublishedRow && publishedExpanded && publishedBlocks.length > 0) ||
+      (showShelvedRow && shelvedExpanded && shelvedBlocks.length > 0);
+    if (hasExpandedArchive && normalBlocks.length > 0) {
+      pts.push({
+        type: LinearRowType.Group,
+        id: '__normal_section_row__',
+        depth: 0,
+        value: null,
+        isCollapsed: false,
+      });
+    }
+
+    emitBlocks(normalBlocks);
     pts.push({
       type: LinearRowType.Group,
       id: '__quick_add_row__',
@@ -2037,7 +2067,14 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
       isCollapsed: false,
     });
     return pts;
-  }, [displayBlocks, collapsedWorkIds, showPublishedRow, showShelvedRow]);
+  }, [
+    displayBlocks,
+    collapsedWorkIds,
+    showPublishedRow,
+    showShelvedRow,
+    publishedExpanded,
+    shelvedExpanded,
+  ]);
 
   const groupCollection = useMemo(
     () =>
@@ -3268,17 +3305,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
               }
             }}
             onContextMenu={handleContextMenu}
-            onItemHovered={(type, _bounds, cellItem) => {
-              if (type === RegionType.Cell && cellItem[0] >= 0 && cellItem[1] >= 0) {
-                setHoveredCell((prev) =>
-                  prev && prev[0] === cellItem[0] && prev[1] === cellItem[1] ? prev : cellItem,
-                );
-              } else {
-                setHoveredCell((prev) => (prev ? null : prev));
-              }
-            }}
             onScrollChanged={() => {
-              setHoveredCell(null);
               setLayoutTick((t) => t + 1);
             }}
           />
@@ -3329,6 +3356,24 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
                     )}
                   >
                     {renderShelvedToggleButton()}
+                  </div>
+                );
+              }
+
+              if (hdr.id === '__normal_section_row__') {
+                return (
+                  <div
+                    key="__normal_section_row__"
+                    data-testid="normal-section"
+                    style={{
+                      top: relativeTop,
+                      height: hdr.height,
+                      visibility: isOffscreen ? 'hidden' : 'visible',
+                      pointerEvents: isOffscreen ? 'none' : undefined,
+                    }}
+                    className="pointer-events-auto absolute inset-x-0 z-10 flex items-center justify-between gap-2 border-b border-black/[0.08] bg-zinc-50/90 pl-3 pr-5 text-xs font-medium text-zinc-700"
+                  >
+                    <span className="truncate">未发布（{normalTaskCount} 条）</span>
                   </div>
                 );
               }
@@ -3523,44 +3568,6 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
             })}
           </div>
         )}
-
-        {/* 悬停 / 选中超长标题与文本格完整内容浮层 */}
-        {(() => {
-          if (activeTextEdit || activePopover || stageQuickPopover || rowContextMenu) return null;
-          let targetCell: ICellItem | null = hoveredCell;
-          if (!targetCell && selectedCell) {
-            const colIdx = columnDefs.findIndex((c) => c.id === selectedCell.columnKey);
-            const rowIdx = visualActiveTasks.findIndex((t) => t.id === selectedCell.taskId);
-            if (colIdx >= 0 && rowIdx >= 0) targetCell = [colIdx, rowIdx];
-          }
-          if (!targetCell) return null;
-          const [colIdx, rowIdx] = targetCell;
-          const col = columnDefs[colIdx];
-          const task = visualActiveTasks[rowIdx];
-          if (!col || !task || !col.isTextCell) return null;
-          const fullText =
-            col.kind === 'title'
-              ? task.title
-              : col.kind === 'divisionNote'
-                ? task.divisionNote
-                : (task.customValues[col.id] ?? '');
-          if (!fullText) return null;
-          const bounds = gridRef.current?.getCellBounds([colIdx, rowIdx]);
-          if (!bounds || bounds.y < 34) return null;
-          if (!isTextOverflowingCell(fullText, bounds.width)) return null;
-          const hostWidth = canvasHostRef.current?.clientWidth ?? 1200;
-          const left = Math.max(8, Math.min(bounds.x, hostWidth - 360));
-          const top = Math.max(36, bounds.y + bounds.height + 2);
-          return (
-            <div
-              data-testid="cell-full-title-tooltip"
-              style={{ left, top }}
-              className="pointer-events-none absolute z-30 max-w-[min(460px,80vw)] whitespace-pre-wrap break-words rounded-[4px] border border-black/[0.12] bg-white px-2.5 py-1.5 text-xs leading-relaxed text-zinc-900 shadow-[0_8px_24px_-6px_rgba(0,0,0,0.18)]"
-            >
-              {fullText}
-            </div>
-          );
-        })()}
 
         {/* 在线状态远端聚焦浮标（叠加在 Canvas collaborators 边框上方） */}
         <div className="pointer-events-none absolute inset-0 overflow-hidden">

@@ -520,7 +520,9 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
 
         rowHeightMap[totalIndex] = id.startsWith('__spacer__')
           ? 14
-          : id === '__published_toggle_row__' || id === '__shelved_toggle_row__'
+          : id === '__published_toggle_row__' ||
+              id === '__shelved_toggle_row__' ||
+              id === '__normal_section_row__'
             ? 34
             : id === '__quick_add_row__'
               ? 38

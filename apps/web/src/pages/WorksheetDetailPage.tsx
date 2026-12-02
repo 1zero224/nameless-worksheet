@@ -727,27 +727,14 @@ export function WorksheetDetailPage({
       ),
     [data?.tasks, applyFilterAndSort, getTaskPublishStatus],
   );
-  const activeTasks = useMemo(
+  const unpublishedTasks = useMemo(
     () =>
       applyFilterAndSort(
         isFreeTable
           ? (data?.tasks ?? EMPTY_TASKS)
-          : (data?.tasks ?? EMPTY_TASKS).filter((t) => {
-              const status = getTaskPublishStatus(t);
-              if (status === 'unpublished') return true;
-              if (status === 'published') return publishedExpanded;
-              if (status === 'shelved') return shelvedExpanded;
-              return false;
-            }),
+          : (data?.tasks ?? EMPTY_TASKS).filter((t) => getTaskPublishStatus(t) === 'unpublished'),
       ),
-    [
-      data?.tasks,
-      isFreeTable,
-      applyFilterAndSort,
-      getTaskPublishStatus,
-      publishedExpanded,
-      shelvedExpanded,
-    ],
+    [data?.tasks, isFreeTable, applyFilterAndSort, getTaskPublishStatus],
   );
   const totalPublishedCount = useMemo(
     () =>
@@ -759,97 +746,124 @@ export function WorksheetDetailPage({
     [data?.tasks, getTaskPublishStatus],
   );
 
-  // 将未发布任务组织为「无作品独立平铺块」+「作品大标题横幅块」
+  // 按「已发布 / 已搁置 / 未发布（正常）」独立分区组织块序列，使展开后的任务紧跟在各自折叠行下方并独立计算行号
   const displayBlocks = useMemo<GridDisplayBlock[]>(() => {
-    const blocks: GridDisplayBlock[] = [];
-    const tasksByWorkId = new Map<string, TaskDetail[]>();
-    for (const task of activeTasks) {
-      if (task.workId) {
-        const list = tasksByWorkId.get(task.workId);
-        if (list) list.push(task);
-        else tasksByWorkId.set(task.workId, [task]);
-      }
-    }
-
-    const emittedWorkIds = new Set<string>();
-    for (const task of activeTasks) {
-      if (!task.workId) {
-        const last = blocks[blocks.length - 1];
-        if (last && last.kind === 'standalone') {
-          last.tasks.push(task);
-        } else {
-          blocks.push({
-            kind: 'standalone',
-            key: `standalone-${blocks.length}`,
-            tasks: [task],
-          });
-        }
-      } else if (!emittedWorkIds.has(task.workId)) {
-        emittedWorkIds.add(task.workId);
-        const work = workMap.get(task.workId) ?? {
-          id: task.workId,
-          worksheetId: worksheetId ?? '',
-          name: '未命名作品',
-          publishStatus: 'unpublished' as const,
-          publishedAt: null,
-          publishUrl: null,
-          naStageColumnIds: [],
-          createdAt: '',
-          updatedAt: '',
-        };
-        blocks.push({
-          kind: 'work',
-          key: `work-${work.id}`,
-          work,
-          tasks: tasksByWorkId.get(task.workId) ?? [],
-          isEmptyPending: false,
-        });
-      }
-    }
-
     const kw = keyword.trim().toLowerCase();
     const workIdsWithAnyTask = new Set<string>();
     for (const t of data?.tasks ?? EMPTY_TASKS) {
       if (t.workId) workIdsWithAnyTask.add(t.workId);
     }
-    // 服务端返回的“0 任务但有共用资源”的作品同样渲染为持久作品横幅；
-    // 若该作品已有任务但全部在「已发布 / 已搁置」折叠区或被当前筛选排除，则不在未发布区渲染空横幅（避免误导为“待添加分段”）
-    for (const w of data?.works ?? []) {
-      if (emittedWorkIds.has(w.id)) continue;
-      if ((data?.artifactSummary?.workArtifactCounts[w.id] ?? 0) <= 0) continue;
-      if (!isFreeTable) {
-        if (w.publishStatus === 'published' && !publishedExpanded) continue;
-        if (w.publishStatus === 'shelved' && !shelvedExpanded) continue;
+
+    const buildSectionBlocks = (
+      tasks: TaskDetail[],
+      section: 'published' | 'shelved' | 'normal',
+      includePendingWorks: boolean,
+    ): GridDisplayBlock[] => {
+      const blocks: GridDisplayBlock[] = [];
+      const tasksByWorkId = new Map<string, TaskDetail[]>();
+      for (const task of tasks) {
+        if (task.workId) {
+          const list = tasksByWorkId.get(task.workId);
+          if (list) list.push(task);
+          else tasksByWorkId.set(task.workId, [task]);
+        }
       }
-      if (workIdsWithAnyTask.has(w.id) && workFilter !== w.id) continue;
-      if (workFilter && workFilter !== w.id) continue;
-      if (kw && !w.name.toLowerCase().includes(kw)) continue;
-      emittedWorkIds.add(w.id);
-      blocks.push({
-        kind: 'work',
-        key: `work-${w.id}`,
-        work: w,
-        tasks: [],
-        isEmptyPending: false,
-      });
-    }
 
-    for (const pw of pendingWorks) {
-      if (emittedWorkIds.has(pw.id)) continue;
-      if (workFilter && workFilter !== pw.id) continue;
-      if (kw && !pw.name.toLowerCase().includes(kw)) continue;
-      blocks.push({
-        kind: 'work',
-        key: `work-${pw.id}`,
-        work: pw,
-        tasks: [],
-        isEmptyPending: true,
-      });
-    }
+      const emittedWorkIds = new Set<string>();
+      for (const task of tasks) {
+        if (!task.workId) {
+          const last = blocks[blocks.length - 1];
+          if (last && last.kind === 'standalone') {
+            last.tasks.push(task);
+          } else {
+            blocks.push({
+              kind: 'standalone',
+              key: `${section}-standalone-${blocks.length}`,
+              tasks: [task],
+              section,
+            });
+          }
+        } else if (!emittedWorkIds.has(task.workId)) {
+          emittedWorkIds.add(task.workId);
+          const work = workMap.get(task.workId) ?? {
+            id: task.workId,
+            worksheetId: worksheetId ?? '',
+            name: '未命名作品',
+            publishStatus: 'unpublished' as const,
+            publishedAt: null,
+            publishUrl: null,
+            naStageColumnIds: [],
+            createdAt: '',
+            updatedAt: '',
+          };
+          blocks.push({
+            kind: 'work',
+            key: `${section}-work-${work.id}`,
+            work,
+            tasks: tasksByWorkId.get(task.workId) ?? [],
+            isEmptyPending: false,
+            section,
+          });
+        }
+      }
 
-    return blocks;
+      // 服务端返回的“0 任务但有共用资源”的作品按 publishStatus 归入对应分区
+      for (const w of data?.works ?? []) {
+        if (emittedWorkIds.has(w.id)) continue;
+        if ((data?.artifactSummary?.workArtifactCounts[w.id] ?? 0) <= 0) continue;
+        const targetSection =
+          !isFreeTable && w.publishStatus === 'published'
+            ? 'published'
+            : !isFreeTable && w.publishStatus === 'shelved'
+              ? 'shelved'
+              : 'normal';
+        if (targetSection !== section) continue;
+        if (workIdsWithAnyTask.has(w.id) && workFilter !== w.id) continue;
+        if (workFilter && workFilter !== w.id) continue;
+        if (kw && !w.name.toLowerCase().includes(kw)) continue;
+        emittedWorkIds.add(w.id);
+        blocks.push({
+          kind: 'work',
+          key: `${section}-work-${w.id}`,
+          work: w,
+          tasks: [],
+          isEmptyPending: false,
+          section,
+        });
+      }
+
+      if (includePendingWorks) {
+        for (const pw of pendingWorks) {
+          if (emittedWorkIds.has(pw.id)) continue;
+          if (workFilter && workFilter !== pw.id) continue;
+          if (kw && !pw.name.toLowerCase().includes(kw)) continue;
+          blocks.push({
+            kind: 'work',
+            key: `${section}-work-${pw.id}`,
+            work: pw,
+            tasks: [],
+            isEmptyPending: true,
+            section,
+          });
+        }
+      }
+
+      return blocks;
+    };
+
+    const publishedBlocks =
+      !isFreeTable && publishedExpanded
+        ? buildSectionBlocks(publishedTasks, 'published', false)
+        : [];
+    const shelvedBlocks =
+      !isFreeTable && shelvedExpanded ? buildSectionBlocks(shelvedTasks, 'shelved', false) : [];
+    const normalBlocks = buildSectionBlocks(unpublishedTasks, 'normal', true);
+
+    return [...publishedBlocks, ...shelvedBlocks, ...normalBlocks];
   }, [
-    activeTasks,
+    publishedTasks,
+    shelvedTasks,
+    unpublishedTasks,
     workMap,
     worksheetId,
     data?.tasks,
