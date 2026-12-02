@@ -51,12 +51,16 @@ export function WorkAttachmentSlots({
   workId,
   workName,
   capsules = [],
+  compact = false,
+  iconOnly = false,
 }: {
   worksheetId: string;
   worksheetName?: string;
   workId: string;
   workName: string;
   capsules?: WorkCapsuleSummary[];
+  compact?: boolean;
+  iconOnly?: boolean;
 }) {
   // 整个作品槽位共用唯一一个 Popover，切换不同资源胶囊时直接切换锚点与焦点资源，杜绝双 Popover 互相关闭闪退
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -86,7 +90,7 @@ export function WorkAttachmentSlots({
   return (
     <div
       ref={containerRef}
-      className="flex shrink-0 items-center gap-0.5"
+      className={cn('flex items-center gap-0.5', compact ? 'flex-wrap' : 'shrink-0')}
       data-testid="work-attachment-slots"
       data-work-attachment-slots={workId}
     >
@@ -97,7 +101,10 @@ export function WorkAttachmentSlots({
           return (
             <span key={cap.artifactId} className="inline-flex items-center">
               {idx > 0 && (
-                <span aria-hidden="true" className="mx-1 text-indigo-300/80">
+                <span
+                  aria-hidden="true"
+                  className={cn('mx-1', compact ? 'text-zinc-300' : 'text-indigo-300/80')}
+                >
                   ·
                 </span>
               )}
@@ -108,14 +115,21 @@ export function WorkAttachmentSlots({
                 data-testid={`work-capsule-direct-${cap.artifactId}`}
                 onClick={(e) => e.stopPropagation()}
                 title={`${cap.name}${cap.latestVersionNumber ? ` (v${cap.latestVersionNumber})` : ''} — 点击直接打开链接`}
-                className="inline-flex h-6 items-center gap-1 rounded-[2px] px-1.5 text-[11px] font-medium text-zinc-700 transition-colors hover:bg-indigo-950/[0.06] hover:text-indigo-800"
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-[2px] px-1 text-[11px] font-medium text-zinc-700 transition-colors',
+                  compact
+                    ? 'h-5 hover:bg-black/[0.06] hover:text-zinc-950'
+                    : 'h-6 px-1.5 hover:bg-indigo-950/[0.06] hover:text-indigo-800',
+                )}
               >
                 {cap.directIsFolder ? (
                   <Folder className="h-3 w-3 shrink-0 text-amber-600" />
                 ) : (
-                  <Link2 className="h-3 w-3 shrink-0 text-indigo-500" />
+                  <Link2 className="h-3 w-3 shrink-0 text-zinc-500" />
                 )}
-                <span className="max-w-[96px] truncate">{cap.name}</span>
+                <span className={cn('truncate', compact ? 'max-w-[76px]' : 'max-w-[96px]')}>
+                  {cap.name}
+                </span>
               </a>
             </span>
           );
@@ -125,7 +139,10 @@ export function WorkAttachmentSlots({
         return (
           <span key={cap.artifactId} className="inline-flex items-center">
             {idx > 0 && (
-              <span aria-hidden="true" className="mx-1 text-indigo-300/80">
+              <span
+                aria-hidden="true"
+                className={cn('mx-1', compact ? 'text-zinc-300' : 'text-indigo-300/80')}
+              >
                 ·
               </span>
             )}
@@ -140,10 +157,15 @@ export function WorkAttachmentSlots({
               }}
               title={`${cap.name}${cap.latestVersionNumber ? ` (v${cap.latestVersionNumber})` : ''} — 点击查看文件与多网盘`}
               className={cn(
-                'inline-flex h-6 items-center gap-1 rounded-[2px] px-1.5 text-[11px] font-medium transition-colors cursor-pointer',
+                'inline-flex items-center gap-1 rounded-[2px] text-[11px] font-medium transition-colors cursor-pointer',
+                compact ? 'h-5 px-1' : 'h-6 px-1.5',
                 isActive
-                  ? 'bg-indigo-950/[0.08] text-indigo-900'
-                  : 'text-zinc-700 hover:bg-indigo-950/[0.06] hover:text-indigo-800',
+                  ? compact
+                    ? 'bg-black/[0.08] text-zinc-950'
+                    : 'bg-indigo-950/[0.08] text-indigo-900'
+                  : compact
+                    ? 'text-zinc-700 hover:bg-black/[0.06] hover:text-zinc-950'
+                    : 'text-zinc-700 hover:bg-indigo-950/[0.06] hover:text-indigo-800',
               )}
             >
               {cap.hasR2File ? (
@@ -151,9 +173,11 @@ export function WorkAttachmentSlots({
               ) : cap.hasExtractCode ? (
                 <KeyRound className="h-3 w-3 shrink-0 text-amber-600" />
               ) : (
-                <Link2 className="h-3 w-3 shrink-0 text-indigo-500" />
+                <Link2 className="h-3 w-3 shrink-0 text-zinc-500" />
               )}
-              <span className="max-w-[96px] truncate">{cap.name}</span>
+              <span className={cn('truncate', compact ? 'max-w-[76px]' : 'max-w-[96px]')}>
+                {cap.name}
+              </span>
               {cap.locationCount > 1 && (
                 <span className="text-[10px] text-zinc-400 tabular-nums">{cap.locationCount}</span>
               )}
@@ -174,18 +198,30 @@ export function WorkAttachmentSlots({
           handleToggleSlot('manage', e.currentTarget);
         }}
         className={cn(
-          'inline-flex h-6 items-center gap-1 rounded-[2px] px-1.5 text-[11px] font-medium transition-colors hover:bg-indigo-950/[0.06] hover:text-indigo-950 cursor-pointer',
-          openTarget?.key === 'manage'
-            ? 'bg-indigo-950/[0.08] text-indigo-950'
-            : 'text-indigo-700/80',
+          'inline-flex items-center gap-1 rounded-[2px] text-[11px] font-medium transition-colors cursor-pointer',
+          compact
+            ? cn(
+                'h-5',
+                iconOnly ? 'w-5 justify-center px-0' : 'px-1',
+                openTarget?.key === 'manage'
+                  ? 'bg-black/[0.08] text-zinc-950'
+                  : 'text-zinc-500 hover:bg-black/[0.06] hover:text-zinc-900',
+              )
+            : cn(
+                'h-6 px-1.5 hover:bg-indigo-950/[0.06] hover:text-indigo-950',
+                openTarget?.key === 'manage'
+                  ? 'bg-indigo-950/[0.08] text-indigo-950'
+                  : 'text-indigo-700/80',
+              ),
         )}
       >
         <Paperclip className="h-3 w-3" />
-        {overflowCount > 0 ? (
-          <span className="tabular-nums">+{overflowCount}</span>
-        ) : (
-          <span className="hidden sm:inline">附件</span>
-        )}
+        {!iconOnly &&
+          (overflowCount > 0 ? (
+            <span className="tabular-nums">+{overflowCount}</span>
+          ) : (
+            <span className="hidden sm:inline">附件</span>
+          ))}
       </button>
 
       {openTarget && (

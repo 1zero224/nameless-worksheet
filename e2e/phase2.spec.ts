@@ -348,11 +348,11 @@ test.describe('阶段 2 端到端验收（V1–V14 + Teable Canvas 表格与作�
     );
     await pageA.getByRole('button', { name: '关闭侧栏' }).click();
 
-    // 验证「作品」列已从工作表与「字段显隐」中彻底移除，以及「分工说明」可显隐切换
+    // 验证有作品时左侧显示不可隐藏的「作品」纵向合并列，且「字段显隐」不含「作品」开关、「分工说明」可显隐切换
     await pageA.getByTestId('field-visibility-trigger').click();
     const fieldPopover = pageA.locator('[data-radix-popper-content-wrapper]');
     await expect(fieldPopover.getByRole('button', { name: '作品', exact: true })).toHaveCount(0);
-    await expect(pageA.getByTestId('col-header-work')).toHaveCount(0);
+    await expect(pageA.getByTestId('col-header-work')).toHaveCount(1);
 
     await fieldPopover.getByRole('button', { name: '分工说明', exact: true }).click();
     await expect(pageA.getByTestId('col-header-divisionNote')).toHaveCount(0);

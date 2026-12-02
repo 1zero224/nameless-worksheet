@@ -93,6 +93,7 @@ export interface IGridExternalProps {
    * row, so the caller can follow a record that re-positions on edit.
    */
   disableEnterMoveDown?: boolean;
+  customRowHeights?: Record<number, number>;
 
   groupCollection?: IGroupCollection | null;
   collapsedGroupIds?: Set<string> | null;
@@ -230,6 +231,7 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
     freezeColumnCount: _freezeColumnCount = 1,
     rowCount: originRowCount,
     rowHeight = defaultRowHeight,
+    customRowHeights,
     rowControls = [{ type: RowControlType.Checkbox }],
     rowControlPaddingX = 0,
     theme: customTheme,
@@ -471,14 +473,24 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
   const effectiveFreezeColumnCount = Math.min(freezeColumnCount, maxFreezeColumnCount);
 
   const defaultRowsInfo = useMemo(() => {
+    const rowHeightMap: IIndicesMap = {};
+    if (customRowHeights) {
+      for (const [k, h] of Object.entries(customRowHeights)) {
+        const idx = Number(k);
+        if (h > rowHeight) rowHeightMap[idx] = h;
+      }
+    }
+    if (hasAppendRow) {
+      rowHeightMap[originRowCount] = appendRowHeight;
+    }
     return {
       linearRows: [],
       real2LinearRowMap: null,
       pureRowCount: originRowCount,
       rowCount: hasAppendRow ? originRowCount + 1 : originRowCount,
-      rowHeightMap: hasAppendRow ? { [originRowCount]: appendRowHeight } : undefined,
+      rowHeightMap: Object.keys(rowHeightMap).length > 0 ? rowHeightMap : undefined,
     };
-  }, [hasAppendRow, originRowCount]);
+  }, [hasAppendRow, originRowCount, customRowHeights, rowHeight]);
 
   // eslint-disable-next-line sonarjs/cognitive-complexity
   const groupRowsInfo = useMemo(() => {
@@ -529,6 +541,10 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
 
         for (let i = 0; i < count; i++) {
           real2LinearRowMap[rowIndex + i] = totalIndex + i;
+          const customH = customRowHeights?.[rowIndex + i];
+          if (customH != null && customH > rowHeight) {
+            rowHeightMap[totalIndex + i] = customH;
+          }
           linearRows.push({
             type: LinearRowType.Row,
             displayIndex: i + 1,
@@ -558,7 +574,7 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
       rowCount: totalIndex,
       rowHeightMap,
     };
-  }, [groupPoints, hasAppendRow]);
+  }, [groupPoints, hasAppendRow, customRowHeights, rowHeight]);
 
   const { rowCount, pureRowCount, rowHeightMap, linearRows, real2LinearRowMap } = useMemo(() => {
     return { ...defaultRowsInfo, ...groupRowsInfo };

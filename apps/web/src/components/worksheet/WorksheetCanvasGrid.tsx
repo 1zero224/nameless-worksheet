@@ -62,7 +62,6 @@ import {
   AnchoredArtifactQuickPopover,
   type QuickCreateRequest,
 } from '@/components/artifact/ArtifactQuickPopover.js';
-import { isSafeExternalUrl } from '@/components/artifact/utils.js';
 import {
   AttachFileToVersionModal,
   CreateVersionModal,
@@ -95,7 +94,7 @@ import { StageAssigneeInput } from '@/components/worksheet/StageAssigneeInput.js
 import { WorkAttachmentSlots } from '@/components/worksheet/WorkBannerRow.js';
 import {
   CellType,
-  type CombinedSelection,
+  CombinedSelection,
   DraggableType,
   Grid,
   type ICell,
@@ -157,17 +156,45 @@ function isTaskAllStagesDone(task: TaskDetail, stageCols: ColumnConfig[]): boole
 }
 
 let cachedMeasureCtx: CanvasRenderingContext2D | null = null;
-function isTextOverflowingCell(text: string, cellWidth: number): boolean {
-  if (!text || text.length < 6) return false;
-  if (typeof document === 'undefined') return false;
+function getMeasureCtx(): CanvasRenderingContext2D | null {
+  if (typeof document === 'undefined') return null;
   if (!cachedMeasureCtx) {
     const c = document.createElement('canvas');
     cachedMeasureCtx = c.getContext('2d');
   }
-  if (!cachedMeasureCtx) return text.length * 13 > cellWidth - 16;
-  cachedMeasureCtx.font =
-    '400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
-  return cachedMeasureCtx.measureText(text).width > cellWidth - 18;
+  if (cachedMeasureCtx) {
+    cachedMeasureCtx.font =
+      '400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+  }
+  return cachedMeasureCtx;
+}
+
+function isTextOverflowingCell(text: string, cellWidth: number): boolean {
+  if (!text || text.length < 6) return false;
+  const ctx = getMeasureCtx();
+  if (!ctx) return text.length * 13 > cellWidth - 16;
+  return ctx.measureText(text).width > cellWidth - 18;
+}
+
+/** 估算文本在给定可用宽度下自动换行后的行数（最多 3 行，避免极端长链接撑爆行高） */
+function estimateWrappedLines(text: string, availableWidth: number, maxLines = 3): number {
+  if (!text || availableWidth <= 24) return 1;
+  const ctx = getMeasureCtx();
+  const paragraphs = text.split(/\r?\n/);
+  let totalLines = 0;
+  for (const para of paragraphs) {
+    if (!para) {
+      totalLines += 1;
+    } else if (!ctx) {
+      totalLines += Math.max(1, Math.ceil((para.length * 13) / availableWidth));
+    } else {
+      const w = ctx.measureText(para).width;
+      // 留 12% 折行安全余量（匹配 Canvas 字体度量差异与中英混排折行）
+      totalLines += w <= availableWidth * 0.92 ? 1 : Math.ceil((w * 1.12) / availableWidth);
+    }
+    if (totalLines >= maxLines) return maxLines;
+  }
+  return Math.max(1, Math.min(maxLines, totalLines));
 }
 
 // ---- Canvas Work Group Banner Overlay Item ----
@@ -179,6 +206,9 @@ function CanvasWorkBannerOverlay({
   capsules,
   top,
   height,
+  left,
+  width,
+  layout = 'banner',
   taskCount,
   doneCount,
   stageCols,
@@ -198,6 +228,9 @@ function CanvasWorkBannerOverlay({
   capsules: WorkCapsuleSummary[];
   top: number;
   height: number;
+  left?: number;
+  width?: number;
+  layout?: 'banner' | 'merged';
   taskCount: number;
   doneCount: number;
   stageCols: ColumnConfig[];
@@ -342,146 +375,243 @@ function CanvasWorkBannerOverlay({
       : hasStages
         ? `已完成 ${doneCount}/${taskCount}`
         : `共 ${taskCount} 条`;
-  const progressPct = taskCount > 0 && hasStages ? Math.round((doneCount / taskCount) * 100) : 0;
+
+  const isMerged = layout === 'merged';
+  const isSingleRowMerged = isMerged && height < 64;
+  const stickyOffset = isMerged
+    ? top < 0
+      ? Math.min(-top, Math.max(0, height - (isSingleRowMerged ? 36 : 68)))
+      : 0
+    : 0;
+
+  const collapseBtn = (
+    <button
+      type="button"
+      onClick={onToggleCollapse}
+      aria-label={collapsed ? `展开作品 ${work.name}` : `折叠作品 ${work.name}`}
+      aria-expanded={!collapsed}
+      title={collapsed ? '展开分段' : '折叠分段'}
+      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-zinc-400 transition-colors hover:bg-black/[0.06] hover:text-zinc-900 cursor-pointer"
+    >
+      {collapsed ? (
+        <ChevronRight className="h-3.5 w-3.5" />
+      ) : (
+        <ChevronDown className="h-3.5 w-3.5" />
+      )}
+    </button>
+  );
+
+  const menuTriggerBtn = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={`作品操作 ${work.name}`}
+          title="更多操作"
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-zinc-400 transition-colors hover:bg-black/[0.06] hover:text-zinc-900 cursor-pointer"
+        >
+          <MoreHorizontal className="h-3.5 w-3.5" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-[164px]">
+        <DropdownMenuItem onSelect={() => setRenaming(true)}>
+          <Pencil className="h-3.5 w-3.5 text-zinc-400" />
+          重命名作品
+        </DropdownMenuItem>
+        {!isFreeTable && (
+          <DropdownMenuItem
+            data-testid={`work-publish-btn-${work.id}`}
+            onSelect={() => setPubOpen(true)}
+          >
+            <ExternalLink className="h-3.5 w-3.5 text-zinc-400" />
+            <span className="flex-1">发布状态</span>
+            <span className="text-[11px] text-zinc-400">
+              {PUBLISH_STATUS_LABELS[work.publishStatus]}
+            </span>
+          </DropdownMenuItem>
+        )}
+        {!isFreeTable && hasStages && (
+          <DropdownMenuItem
+            data-testid={`work-edit-stages-${work.id}`}
+            onSelect={() => setNaOpen(true)}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 text-zinc-400" />
+            <span className="flex-1">工序编辑</span>
+            {activeWorkNaIds.length > 0 && (
+              <span className="text-[11px] text-zinc-400 tabular-nums">
+                {activeWorkNaIds.length} 项不适用
+              </span>
+            )}
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem onSelect={onToggleCollapse}>
+          {collapsed ? (
+            <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
+          )}
+          {collapsed ? '展开分段' : '折叠分段'}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={onUngroup}>
+          <Unlink className="h-3.5 w-3.5 text-zinc-400" />
+          {isEmptyPending ? '关闭空作品横幅' : '解散分组（移出任务）'}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 
   return (
     <div
       data-testid={`work-banner-${work.id}`}
       data-work-banner={work.id}
-      style={{ top, height }}
+      style={isMerged ? { left: left ?? 0, top, width: width ?? 220, height } : { top, height }}
       className={cn(
-        'pointer-events-auto absolute inset-x-0 flex items-center justify-start gap-2 border-y border-indigo-200/70 bg-[#F4F6FF] pl-2.5 pr-5',
+        'pointer-events-auto absolute border-y border-zinc-300/90 transition-colors',
+        isMerged
+          ? 'border-r border-r-black/[0.08] bg-[#F7F8FA]'
+          : 'inset-x-0 flex items-center justify-start gap-2 bg-[#F7F8FA] pl-2.5 pr-5',
         renaming ? 'z-30 overflow-visible' : 'z-10 overflow-hidden',
       )}
     >
-      <div className="flex min-w-0 shrink items-center gap-1.5">
-        <span aria-hidden="true" className="h-4 w-[3px] shrink-0 bg-indigo-500" />
-
-        <button
-          type="button"
-          onClick={onToggleCollapse}
-          aria-label={collapsed ? `展开作品 ${work.name}` : `折叠作品 ${work.name}`}
-          aria-expanded={!collapsed}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] text-indigo-600/80 transition-colors hover:bg-indigo-200/50 hover:text-indigo-950 cursor-pointer"
-        >
-          {collapsed ? (
-            <ChevronRight className="h-3.5 w-3.5" />
-          ) : (
-            <ChevronDown className="h-3.5 w-3.5" />
+      <div
+        style={
+          isMerged && stickyOffset > 0 ? { transform: `translateY(${stickyOffset}px)` } : undefined
+        }
+        className={cn(
+          isMerged
+            ? isSingleRowMerged
+              ? 'flex h-full items-center gap-1.5 px-2.5'
+              : 'flex flex-col gap-1.5 px-2.5 py-2'
+            : 'contents',
+        )}
+      >
+        <div
+          className={cn(
+            'flex min-w-0 items-center',
+            isMerged ? (isSingleRowMerged ? 'flex-1' : 'w-full') : 'shrink gap-1.5',
           )}
-        </button>
+        >
+          {!isMerged && collapseBtn}
 
-        {renaming ? (
-          <div className="relative z-40 self-start pt-[5px]">
-            <textarea
-              ref={renameInputRef}
-              rows={2}
-              value={nameDraft}
-              disabled={savingName}
-              onChange={(e) => {
-                setNameDraft(e.target.value);
-                e.target.style.height = 'auto';
-                e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
-              }}
-              onCompositionStart={() => {
-                isComposingRef.current = true;
-              }}
-              onCompositionEnd={() => {
-                isComposingRef.current = false;
-              }}
-              onBlur={() => {
-                if (!isComposingRef.current) void commitRename();
-              }}
-              onKeyDown={(e) => {
-                if (isComposingRef.current || e.nativeEvent.isComposing) return;
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void commitRename();
-                } else if (e.key === 'Escape') {
-                  e.preventDefault();
-                  setNameDraft(work.name);
-                  setRenaming(false);
-                }
-              }}
-              aria-label={`重命名作品 ${work.name}`}
-              maxLength={80}
-              className="min-h-[30px] w-[min(480px,55vw)] resize-none rounded-[2px] border border-indigo-500 bg-white px-2 py-1 text-[13px] font-semibold leading-snug text-zinc-950 shadow-md outline-none"
+          {renaming ? (
+            <div className={cn('relative z-40 self-start', isMerged ? 'flex-1' : 'pt-[5px]')}>
+              <textarea
+                ref={renameInputRef}
+                rows={2}
+                value={nameDraft}
+                disabled={savingName}
+                onChange={(e) => {
+                  setNameDraft(e.target.value);
+                  e.target.style.height = 'auto';
+                  e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
+                }}
+                onCompositionStart={() => {
+                  isComposingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  isComposingRef.current = false;
+                }}
+                onBlur={() => {
+                  if (!isComposingRef.current) void commitRename();
+                }}
+                onKeyDown={(e) => {
+                  if (isComposingRef.current || e.nativeEvent.isComposing) return;
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void commitRename();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setNameDraft(work.name);
+                    setRenaming(false);
+                  }
+                }}
+                aria-label={`重命名作品 ${work.name}`}
+                maxLength={80}
+                className={cn(
+                  'min-h-[30px] resize-none rounded-[2px] border border-zinc-900 bg-white px-2 py-1 text-[13px] font-semibold leading-snug text-zinc-950 shadow-md outline-none',
+                  isMerged ? 'w-[240px]' : 'w-[min(480px,55vw)]',
+                )}
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              onDoubleClick={() => setRenaming(true)}
+              title={`${work.name}（双击重命名）`}
+              className={cn(
+                'min-w-0 text-left text-[13px] font-medium text-zinc-900 hover:text-zinc-600 cursor-text',
+                isMerged
+                  ? isSingleRowMerged
+                    ? 'flex-1 line-clamp-2 leading-[19px] break-words'
+                    : 'flex-1 line-clamp-3 leading-[19px] break-words'
+                  : 'truncate',
+              )}
+            >
+              {work.name}
+            </button>
+          )}
+        </div>
+
+        <div
+          className={cn(
+            'flex items-center',
+            isMerged
+              ? isSingleRowMerged
+                ? 'shrink-0 gap-0.5'
+                : 'flex-wrap gap-1'
+              : 'shrink-0 gap-1',
+          )}
+        >
+          <span data-testid={`work-progress-${work.id}`} className="sr-only">
+            {progressText}
+          </span>
+          {work.publishStatus !== 'unpublished' && (
+            <span
+              title={
+                work.publishStatus === 'published' && work.publishedAt
+                  ? `${PUBLISH_STATUS_LABELS.published} · ${work.publishedAt}`
+                  : PUBLISH_STATUS_LABELS[work.publishStatus]
+              }
+              className={cn(
+                'mr-0.5 h-1.5 w-1.5 shrink-0 rounded-full',
+                work.publishStatus === 'published' ? 'bg-emerald-500' : 'bg-zinc-400',
+              )}
             />
-          </div>
-        ) : (
+          )}
+
+          <WorkAttachmentSlots
+            worksheetId={worksheetId}
+            worksheetName={worksheetName}
+            workId={work.id}
+            workName={work.name}
+            capsules={capsules}
+            compact
+            iconOnly
+          />
+
           <button
             type="button"
-            onDoubleClick={() => setRenaming(true)}
-            title={`${work.name}（双击重命名）`}
-            className="min-w-0 truncate text-left text-[13px] font-semibold text-indigo-950 hover:text-indigo-700 cursor-text"
+            onClick={onAddSegment}
+            aria-label={`在 ${work.name} 下添加分段`}
+            title={`在 ${work.name} 下添加分段`}
+            className="inline-flex h-5 w-5 items-center justify-center rounded-[2px] text-zinc-400 transition-colors hover:bg-black/[0.06] hover:text-zinc-900 cursor-pointer"
           >
-            {work.name}
+            <Plus className="h-3.5 w-3.5" />
           </button>
-        )}
 
-        <span
-          data-testid={`work-progress-${work.id}`}
-          className="inline-flex shrink-0 items-center gap-1.5 pl-1 text-[11px] font-medium text-indigo-700/80"
-        >
-          {hasStages && taskCount > 0 && (
-            <span className="hidden h-[3px] w-10 overflow-hidden bg-indigo-200/70 sm:inline-block">
-              <span
-                className={cn(
-                  'block h-full transition-all',
-                  progressPct === 100 ? 'bg-emerald-500' : 'bg-indigo-500',
-                )}
-                style={{ width: `${progressPct}%` }}
-              />
-            </span>
-          )}
-          <span className="tabular-nums">{progressText}</span>
-        </span>
-      </div>
+          {isMerged && collapseBtn}
 
-      <div className="flex shrink-0 items-center gap-1">
-        {!isFreeTable && (
-          <div className="flex items-center gap-1">
-            <Popover open={pubOpen} onOpenChange={setPubOpen}>
-              <PopoverAnchor asChild>
-                <button
-                  type="button"
-                  data-testid={`work-publish-btn-${work.id}`}
-                  onClick={() => setPubOpen((v) => !v)}
-                  title="设置作品发布状态"
-                  className={cn(
-                    'inline-flex h-6 items-center gap-1.5 rounded-[2px] px-1.5 text-[11px] font-medium transition-colors cursor-pointer',
-                    work.publishStatus === 'published'
-                      ? 'bg-emerald-100/80 text-emerald-800 hover:bg-emerald-200/70'
-                      : work.publishStatus === 'shelved'
-                        ? 'bg-zinc-200/80 text-zinc-700 hover:bg-zinc-300/70'
-                        : 'text-indigo-700/75 hover:bg-indigo-950/[0.06] hover:text-indigo-950',
-                  )}
-                >
-                  <span
-                    className={cn(
-                      'h-1.5 w-1.5 shrink-0 rounded-full',
-                      work.publishStatus === 'published'
-                        ? 'bg-emerald-500'
-                        : work.publishStatus === 'shelved'
-                          ? 'bg-zinc-500'
-                          : 'bg-indigo-300',
-                    )}
-                  />
-                  <span className="tabular-nums">
-                    {work.publishStatus === 'published' && work.publishedAt
-                      ? `${PUBLISH_STATUS_LABELS.published} · ${work.publishedAt}`
-                      : PUBLISH_STATUS_LABELS[work.publishStatus]}
-                  </span>
-                </button>
-              </PopoverAnchor>
-              <PopoverContent
-                align="start"
-                className="w-72 space-y-3"
-                data-testid="work-publish-popover"
-              >
-                <div className="truncate text-xs font-semibold text-zinc-900" title={work.name}>
-                  作品发布信息 · {work.name}
-                </div>
+          {menuTriggerBtn}
+
+          {!isFreeTable && (
+            <ModalDialog
+              open={pubOpen}
+              onOpenChange={setPubOpen}
+              title={`作品发布信息 · ${work.name}`}
+              maxWidthClass="max-w-xs"
+            >
+              <div className="space-y-3" data-testid="work-publish-popover">
                 {pubErr && (
                   <div className="rounded bg-red-50 px-2 py-1 text-xs text-red-700">{pubErr}</div>
                 )}
@@ -551,177 +681,100 @@ function CanvasWorkBannerOverlay({
                     {savingPub ? '保存中…' : '保存'}
                   </Button>
                 </div>
-              </PopoverContent>
-            </Popover>
-            {work.publishStatus === 'published' &&
-              work.publishUrl &&
-              isSafeExternalUrl(work.publishUrl) && (
-                <a
-                  href={work.publishUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label="打开作品发布链接"
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-[2px] text-emerald-700 hover:bg-emerald-100/80"
-                >
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
-            <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-indigo-200/80" />
-          </div>
-        )}
-
-        <WorkAttachmentSlots
-          worksheetId={worksheetId}
-          worksheetName={worksheetName}
-          workId={work.id}
-          workName={work.name}
-          capsules={capsules}
-        />
-
-        <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-indigo-200/80" />
-
-        <button
-          type="button"
-          onClick={onAddSegment}
-          aria-label={`在 ${work.name} 下添加分段`}
-          className="inline-flex h-6 items-center gap-1 rounded-[2px] px-1.5 text-[11px] font-medium text-indigo-700/85 transition-colors hover:bg-indigo-950/[0.06] hover:text-indigo-950 cursor-pointer"
-        >
-          <Plus className="h-3 w-3" />
-          <span>添加分段</span>
-        </button>
-
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              aria-label={`作品操作 ${work.name}`}
-              className="flex h-6 w-6 items-center justify-center rounded-[2px] text-indigo-500/80 transition-colors hover:bg-indigo-200/50 hover:text-indigo-950 cursor-pointer"
-            >
-              <MoreHorizontal className="h-3.5 w-3.5" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-[164px]">
-            <DropdownMenuItem onSelect={() => setRenaming(true)}>
-              <Pencil className="h-3.5 w-3.5 text-zinc-400" />
-              重命名作品
-            </DropdownMenuItem>
-            {!isFreeTable && hasStages && (
-              <DropdownMenuItem
-                data-testid={`work-edit-stages-${work.id}`}
-                onSelect={() => setNaOpen(true)}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5 text-zinc-400" />
-                <span className="flex-1">工序编辑</span>
-                {activeWorkNaIds.length > 0 && (
-                  <span className="text-[11px] text-zinc-400 tabular-nums">
-                    {activeWorkNaIds.length} 项不适用
-                  </span>
-                )}
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuItem onSelect={onToggleCollapse}>
-              {collapsed ? (
-                <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
-              )}
-              {collapsed ? '展开分段' : '折叠分段'}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={onUngroup}>
-              <Unlink className="h-3.5 w-3.5 text-zinc-400" />
-              {isEmptyPending ? '关闭空作品横幅' : '解散分组（移出任务）'}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-
-        {!isFreeTable && hasStages && (
-          <ModalDialog
-            open={naOpen}
-            onOpenChange={setNaOpen}
-            title={`工序编辑 · ${work.name}`}
-            description="勾选本作不适用的工序后，本作品下空白未开始的对应工序格将自动填为「不适用」，后续新增或移入的任务也会自动继承；单条任务仍可单独改回。"
-            maxWidthClass="max-w-sm"
-          >
-            <div className="space-y-3" data-testid="work-na-stages-dialog">
-              {naErr && (
-                <div className="rounded bg-red-50 px-2.5 py-1.5 text-xs text-red-700">{naErr}</div>
-              )}
-              <div className="max-h-56 space-y-1 overflow-y-auto rounded-[4px] border border-black/[0.08] bg-zinc-50/60 p-1.5">
-                {stageCols.map((col) => {
-                  const checked = naSelected.has(col.id);
-                  return (
-                    <label
-                      key={col.id}
-                      data-testid={`work-na-stage-option-${col.id}`}
-                      className="flex cursor-pointer items-center gap-2 rounded-[3px] px-2 py-1.5 text-xs text-zinc-800 hover:bg-white"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          const nextChecked = e.target.checked;
-                          setNaSelected((prev) => {
-                            const next = new Set(prev);
-                            if (nextChecked) next.add(col.id);
-                            else next.delete(col.id);
-                            return next;
-                          });
-                        }}
-                        className="h-3.5 w-3.5 accent-zinc-900"
-                      />
-                      <span className="min-w-0 flex-1 truncate font-medium">{col.name}</span>
-                      {checked && <span className="text-[11px] text-zinc-400">不适用</span>}
-                    </label>
-                  );
-                })}
               </div>
-              <div className="space-y-2 border-t border-black/[0.06] pt-2.5">
-                <label className="flex cursor-pointer items-start gap-2 text-xs text-zinc-600">
-                  <input
-                    type="checkbox"
-                    data-testid="work-na-overwrite-checkbox"
-                    checked={naOverwrite}
-                    onChange={(e) => setNaOverwrite(e.target.checked)}
-                    className="mt-0.5 h-3.5 w-3.5 accent-zinc-900"
-                  />
-                  <span>强制覆盖已有内容（默认跳过已填负责人、备注或进行中/已完成的工序格）</span>
-                </label>
-                {removedNaCount > 0 && (
+            </ModalDialog>
+          )}
+
+          {!isFreeTable && hasStages && (
+            <ModalDialog
+              open={naOpen}
+              onOpenChange={setNaOpen}
+              title={`工序编辑 · ${work.name}`}
+              description="勾选本作不适用的工序后，本作品下空白未开始的对应工序格将自动填为「不适用」，后续新增或移入的任务也会自动继承；单条任务仍可单独改回。"
+              maxWidthClass="max-w-sm"
+            >
+              <div className="space-y-3" data-testid="work-na-stages-dialog">
+                {naErr && (
+                  <div className="rounded bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
+                    {naErr}
+                  </div>
+                )}
+                <div className="max-h-56 space-y-1 overflow-y-auto rounded-[4px] border border-black/[0.08] bg-zinc-50/60 p-1.5">
+                  {stageCols.map((col) => {
+                    const checked = naSelected.has(col.id);
+                    return (
+                      <label
+                        key={col.id}
+                        data-testid={`work-na-stage-option-${col.id}`}
+                        className="flex cursor-pointer items-center gap-2 rounded-[3px] px-2 py-1.5 text-xs text-zinc-800 hover:bg-white"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            const nextChecked = e.target.checked;
+                            setNaSelected((prev) => {
+                              const next = new Set(prev);
+                              if (nextChecked) next.add(col.id);
+                              else next.delete(col.id);
+                              return next;
+                            });
+                          }}
+                          className="h-3.5 w-3.5 accent-zinc-900"
+                        />
+                        <span className="min-w-0 flex-1 truncate font-medium">{col.name}</span>
+                        {checked && <span className="text-[11px] text-zinc-400">不适用</span>}
+                      </label>
+                    );
+                  })}
+                </div>
+                <div className="space-y-2 border-t border-black/[0.06] pt-2.5">
                   <label className="flex cursor-pointer items-start gap-2 text-xs text-zinc-600">
                     <input
                       type="checkbox"
-                      data-testid="work-na-restore-checkbox"
-                      checked={naRestoreRemoved}
-                      onChange={(e) => setNaRestoreRemoved(e.target.checked)}
+                      data-testid="work-na-overwrite-checkbox"
+                      checked={naOverwrite}
+                      onChange={(e) => setNaOverwrite(e.target.checked)}
                       className="mt-0.5 h-3.5 w-3.5 accent-zinc-900"
                     />
-                    <span>将取消勾选工序中的空白「不适用」格恢复为「未开始」</span>
+                    <span>强制覆盖已有内容（默认跳过已填负责人、备注或进行中/已完成的工序格）</span>
                   </label>
-                )}
+                  {removedNaCount > 0 && (
+                    <label className="flex cursor-pointer items-start gap-2 text-xs text-zinc-600">
+                      <input
+                        type="checkbox"
+                        data-testid="work-na-restore-checkbox"
+                        checked={naRestoreRemoved}
+                        onChange={(e) => setNaRestoreRemoved(e.target.checked)}
+                        className="mt-0.5 h-3.5 w-3.5 accent-zinc-900"
+                      />
+                      <span>将取消勾选工序中的空白「不适用」格恢复为「未开始」</span>
+                    </label>
+                  )}
+                </div>
+                <div className="flex justify-end gap-2 pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setNaOpen(false)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="work-na-stages-save"
+                    disabled={savingNa}
+                    onClick={() => void handleSaveNaStages()}
+                  >
+                    {savingNa ? '保存中…' : '保存并应用'}
+                  </Button>
+                </div>
               </div>
-              <div className="flex justify-end gap-2 pt-1">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => setNaOpen(false)}
-                >
-                  取消
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  data-testid="work-na-stages-save"
-                  disabled={savingNa}
-                  onClick={() => void handleSaveNaStages()}
-                >
-                  {savingNa ? '保存中…' : '保存并应用'}
-                </Button>
-              </div>
-            </div>
-          </ModalDialog>
-        )}
+            </ModalDialog>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -1811,16 +1864,32 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
   }, [rowContextMenu]);
 
   const isFreeTable = worksheet.kind === 'free';
+  const hasWorkColumn = useMemo(
+    () => !isFreeTable && displayBlocks.some((b) => b.kind === 'work'),
+    [isFreeTable, displayBlocks],
+  );
 
   // 列定义列表
   const columnDefs = useMemo<CanvasColumnDef[]>(() => {
     const sys = worksheet.systemColumns ?? {};
     const defs: CanvasColumnDef[] = [];
 
+    if (hasWorkColumn) {
+      defs.push({
+        id: 'work',
+        name: '作品',
+        width: previewWidths.work ?? sys.work?.width ?? 220,
+        isSystem: true,
+        systemKey: 'work',
+        kind: 'work',
+        isTextCell: false,
+      });
+    }
+
     if (!isFreeTable) {
       defs.push({
         id: 'title',
-        name: '标题 / 分段',
+        name: hasWorkColumn ? '分段' : '标题 / 分段',
         width: previewWidths.title ?? sys.title?.width ?? 320,
         isSystem: true,
         systemKey: 'title',
@@ -1891,7 +1960,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     }
 
     return defs;
-  }, [isFreeTable, worksheet.systemColumns, columns, previewWidths]);
+  }, [isFreeTable, hasWorkColumn, worksheet.systemColumns, columns, previewWidths]);
 
   const gridColumns = useMemo<IGridColumn[]>(
     () =>
@@ -1899,7 +1968,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         id: c.id,
         name: c.name,
         width: c.width,
-        hasMenu: isFreeTable ? true : c.id !== 'title',
+        hasMenu: isFreeTable ? true : c.id !== 'title' && c.id !== 'work',
         readonly: true,
       })),
     [columnDefs, isFreeTable],
@@ -1908,7 +1977,9 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
   const showPublishedRow = !isFreeTable && totalPublishedCount > 0;
   const showShelvedRow = !isFreeTable && totalShelvedCount > 0;
 
-  // 原生 LinearRowType.Group 行序列：已发布/已搁置各自独立占一行 + 作品横幅与 14px 呼吸间距 + 表格末尾原生新增行
+  // 原生 LinearRowType.Group 行序列：
+  // 展开且有任务的作品直接以左侧「作品」列纵向合并单元格呈现，所有展开行合并为连续 Row（行号连续、无空白间隔带）；
+  // 仅折叠或 0 任务的作品占单行紧凑横幅。
   const groupPoints = useMemo<IGroupPoint[]>(() => {
     const pts: IGroupPoint[] = [];
     if (showPublishedRow) {
@@ -1929,46 +2000,35 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         isCollapsed: false,
       });
     }
+    let pendingRowCount = 0;
+    const flushRows = () => {
+      if (pendingRowCount > 0) {
+        pts.push({ type: LinearRowType.Row, count: pendingRowCount });
+        pendingRowCount = 0;
+      }
+    };
     for (let idx = 0; idx < displayBlocks.length; idx++) {
       const block = displayBlocks[idx];
       if (!block) continue;
       if (block.kind === 'standalone') {
-        if (block.tasks.length > 0) {
-          pts.push({ type: LinearRowType.Row, count: block.tasks.length });
-        }
+        pendingRowCount += block.tasks.length;
       } else {
-        if (idx > 0) {
-          pts.push({
-            type: LinearRowType.Group,
-            id: `__spacer__before_${block.work.id}`,
-            depth: 0,
-            value: null,
-            isCollapsed: false,
-          });
-        }
         const isCollapsed = collapsedWorkIds.has(block.work.id);
-        pts.push({
-          type: LinearRowType.Group,
-          id: block.work.id,
-          depth: 0,
-          value: block.work,
-          isCollapsed,
-        });
         if (!isCollapsed && block.tasks.length > 0) {
-          pts.push({ type: LinearRowType.Row, count: block.tasks.length });
-        }
-        const nextBlock = displayBlocks[idx + 1];
-        if (nextBlock?.kind === 'standalone') {
+          pendingRowCount += block.tasks.length;
+        } else {
+          flushRows();
           pts.push({
             type: LinearRowType.Group,
-            id: `__spacer__after_${block.work.id}`,
+            id: block.work.id,
             depth: 0,
-            value: null,
-            isCollapsed: false,
+            value: block.work,
+            isCollapsed,
           });
         }
       }
     }
+    flushRows();
     pts.push({
       type: LinearRowType.Group,
       id: '__quick_add_row__',
@@ -2006,6 +2066,36 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     return list;
   }, [peers]);
 
+  // 计算展开作品与独立任务在 visualActiveTasks 中的行索引（用于左侧「作品」列统一渲染）
+  const { mergedWorkRanges, standaloneRowItems } = useMemo(() => {
+    const works: Array<{
+      block: Extract<GridDisplayBlock, { kind: 'work' }>;
+      startRowIndex: number;
+      endRowIndex: number;
+      workOrderIndex: number;
+    }> = [];
+    const standalones: Array<{ task: TaskDetail; rowIndex: number }> = [];
+    let cursor = 0;
+    let workOrderIndex = 0;
+    for (const block of displayBlocks) {
+      if (block.kind === 'standalone') {
+        for (const t of block.tasks) {
+          standalones.push({ task: t, rowIndex: cursor });
+          cursor += 1;
+        }
+      } else if (!collapsedWorkIds.has(block.work.id) && block.tasks.length > 0) {
+        works.push({
+          block,
+          startRowIndex: cursor,
+          endRowIndex: cursor + block.tasks.length - 1,
+          workOrderIndex,
+        });
+        workOrderIndex += 1;
+        cursor += block.tasks.length;
+      }
+    }
+    return { mergedWorkRanges: works, standaloneRowItems: standalones };
+  }, [displayBlocks, collapsedWorkIds]);
   const highlightedRowIndex = useMemo(() => {
     if (!highlightedTaskId) return null;
     const idx = visualActiveTasks.findIndex((t) => t.id === highlightedTaskId);
@@ -2024,6 +2114,16 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
       const cellId = `${task.id},${col.id}`;
 
       if (col.kind === 'title') {
+        if (hasWorkColumn && !task.workId) {
+          // 单行独立作品由横向合并「作品 + 分段」浮层统一展示完整标题，Canvas 底层留白
+          return {
+            id: cellId,
+            type: CellType.Text,
+            data: '',
+            displayData: '',
+            readonly: true,
+          };
+        }
         return {
           id: cellId,
           type: CellType.Text,
@@ -2057,22 +2157,12 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
       }
 
       if (col.kind === 'work') {
-        const w = task.workId ? workMap.get(task.workId) : null;
+        // 左侧「作品」列由合并浮层与独立任务左格浮层统一渲染，Canvas 底层保持留白
         return {
           id: cellId,
-          type: CellType.Select,
-          data: w ? [w.name] : [],
-          displayData: w ? [w.name] : [],
-          plain: true,
-          choiceMap: w
-            ? {
-                [w.name]: {
-                  id: w.id,
-                  name: w.name,
-                  color: '#3F3F46',
-                },
-              }
-            : {},
+          type: CellType.Text,
+          data: '',
+          displayData: '',
           readonly: true,
         };
       }
@@ -2094,10 +2184,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         if (task.workId) {
           const w = workMap.get(task.workId);
           const effStatus = w?.publishStatus ?? 'unpublished';
-          const label =
-            effStatus === 'unpublished'
-              ? '跟随作品'
-              : `跟随作品 · ${PUBLISH_STATUS_LABELS[effStatus]}`;
+          const label = effStatus === 'unpublished' ? '—' : PUBLISH_STATUS_LABELS[effStatus];
           return {
             id: cellId,
             type: CellType.Select,
@@ -2109,8 +2196,8 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
                 effStatus === 'published'
                   ? { id: label, name: label, color: '#047857', dotColor: '#10B981' }
                   : effStatus === 'shelved'
-                    ? { id: label, name: label, color: '#52525B', dotColor: '#A1A1AA' }
-                    : { id: label, name: label, color: '#A1A1AA' },
+                    ? { id: label, name: label, color: '#71717A', dotColor: '#A1A1AA' }
+                    : { id: label, name: label, color: '#D4D4D8' },
             },
             readonly: true,
           };
@@ -2207,7 +2294,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         readonly: true,
       };
     },
-    [columnDefs, visualActiveTasks, workMap, userMap, artifactSummary],
+    [columnDefs, visualActiveTasks, workMap, userMap, artifactSummary, hasWorkColumn],
   );
 
   // 打开指定单元格编辑器（支持文本内联编辑或结构化 Popover）
@@ -2463,8 +2550,49 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     openEditorForCell,
   ]);
 
-  // 同步 groupPoints / scroll 变化时重绘浮层坐标（useLayoutEffect 确保与子组件 Grid 同帧对齐）
-  const layoutKey = `${groupPoints.length}:${visualActiveTasks.length}:${columnDefs.length}:${collapsedWorkIds.size}:${showPublishedRow ? 1 : 0}:${showShelvedRow ? 1 : 0}`;
+  // 根据文本列（含横向合并的单行独立作品标题）内容长度自动计算动态行高（1行=36px，2行=54px，3行=72px）
+  const { customRowHeights, customRowHeightsKey } = useMemo(() => {
+    const heights: Record<number, number> = {};
+    const parts: string[] = [];
+    const col0Width = columnDefs[0]?.width ?? 220;
+    const col1Width = columnDefs[1]?.width ?? 320;
+    for (let r = 0; r < visualActiveTasks.length; r++) {
+      const task = visualActiveTasks[r];
+      if (!task) continue;
+      let maxLines = 1;
+      for (const col of columnDefs) {
+        if (!col.isTextCell) continue;
+        let text = '';
+        let availWidth = col.width - 24;
+        if (col.kind === 'title') {
+          text = task.title;
+          if (hasWorkColumn && !task.workId) {
+            // 单行独立作品横跨「作品 + 分段」两列，右侧预留 📎 + ··· 图标空间
+            availWidth = col0Width + col1Width - 96;
+          }
+        } else if (col.kind === 'divisionNote') {
+          text = task.divisionNote;
+        } else if (col.kind === 'custom') {
+          text = task.customValues[col.id] ?? '';
+        }
+        if (text) {
+          const lines = estimateWrappedLines(text, availWidth, 3);
+          if (lines > maxLines) maxLines = lines;
+        }
+      }
+      if (maxLines > 1) {
+        // 与 teable-grid 的 cellVerticalPaddingMD(10) + lines * cellTextLineHeight(22) 对齐
+        const h = 14 + maxLines * 22;
+        heights[r] = h;
+        parts.push(`${r}:${h}`);
+      }
+    }
+    return { customRowHeights: heights, customRowHeightsKey: parts.join(',') };
+  }, [visualActiveTasks, columnDefs, hasWorkColumn]);
+
+  // 同步 groupPoints / scroll / 列宽 / 动态行高变化时重绘浮层坐标（useLayoutEffect 确保与子组件 Grid 同帧对齐）
+  const columnWidthsKey = columnDefs.map((c) => `${c.id}:${c.width}`).join(',');
+  const layoutKey = `${groupPoints.length}:${visualActiveTasks.length}:${columnWidthsKey}:${customRowHeightsKey}:${collapsedWorkIds.size}:${showPublishedRow ? 1 : 0}:${showShelvedRow ? 1 : 0}`;
   useLayoutEffect(() => {
     void layoutKey;
     setLayoutTick((t) => t + 1);
@@ -2544,6 +2672,57 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     void layoutTick;
     return gridRef.current?.getGroupHeadersLayout() ?? [];
   }, [layoutTick]);
+
+  // 读取当前帧的左侧「作品」列纵向合并单元格与独立任务左格坐标
+  const { mergedWorkLayouts, standaloneCellLayouts } = useMemo(() => {
+    void layoutTick;
+    if (!hasWorkColumn) {
+      return { mergedWorkLayouts: [], standaloneCellLayouts: [] };
+    }
+    const works: Array<{
+      block: Extract<GridDisplayBlock, { kind: 'work' }>;
+      workOrderIndex: number;
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+    }> = [];
+    for (const item of mergedWorkRanges) {
+      const first = gridRef.current?.getCellBounds([0, item.startRowIndex]);
+      const last = gridRef.current?.getCellBounds([0, item.endRowIndex]);
+      if (!first || !last) continue;
+      works.push({
+        block: item.block,
+        workOrderIndex: item.workOrderIndex,
+        left: first.x,
+        top: first.y - 34,
+        width: first.width,
+        height: last.y + last.height - first.y,
+      });
+    }
+    const standalones: Array<{
+      task: TaskDetail;
+      rowIndex: number;
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+    }> = [];
+    for (const item of standaloneRowItems) {
+      const col0 = gridRef.current?.getCellBounds([0, item.rowIndex]);
+      if (!col0) continue;
+      const col1 = gridRef.current?.getCellBounds([1, item.rowIndex]);
+      standalones.push({
+        task: item.task,
+        rowIndex: item.rowIndex,
+        left: col0.x,
+        top: col0.y - 34,
+        width: col1 ? col1.x + col1.width - col0.x : col0.width,
+        height: col0.height,
+      });
+    }
+    return { mergedWorkLayouts: works, standaloneCellLayouts: standalones };
+  }, [layoutTick, hasWorkColumn, mergedWorkRanges, standaloneRowItems]);
 
   // 计算可见远端协作者浮标坐标
   const visiblePeerBadges = useMemo(() => {
@@ -2680,9 +2859,16 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
   const addingSegmentBlock = addingSegmentWorkId
     ? (workBlockById.get(addingSegmentWorkId) ?? null)
     : null;
-  const addingSegmentBannerLayout = addingSegmentWorkId
-    ? (groupHeadersLayout.find((g) => g.id === addingSegmentWorkId) ?? null)
-    : null;
+  const addingSegmentBannerLayout = useMemo(() => {
+    if (!addingSegmentWorkId) return null;
+    const hdr = groupHeadersLayout.find((g) => g.id === addingSegmentWorkId);
+    if (hdr) return hdr;
+    const merged = mergedWorkLayouts.find((m) => m.block.work.id === addingSegmentWorkId);
+    if (merged) {
+      return { id: addingSegmentWorkId, y: merged.top + merged.height - 6, height: merged.height };
+    }
+    return null;
+  }, [addingSegmentWorkId, groupHeadersLayout, mergedWorkLayouts]);
 
   const handleSegmentSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -3037,9 +3223,10 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
             columns={gridColumns}
             rowCount={visualActiveTasks.length}
             rowHeight={36}
+            customRowHeights={customRowHeights}
             columnHeaderHeight={34}
             scrollBufferY={48}
-            freezeColumnCount={isNarrow || columnDefs.length === 0 ? 0 : 1}
+            freezeColumnCount={isNarrow || columnDefs.length === 0 ? 0 : hasWorkColumn ? 2 : 1}
             isTouchDevice={isNarrow}
             isMultiSelectionEnable={false}
             rowIndexVisible
@@ -3182,6 +3369,142 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
                     capsules={artifactSummary.workCapsules[block.work.id] ?? []}
                     top={relativeTop}
                     height={hdr.height}
+                    taskCount={block.tasks.length}
+                    doneCount={doneCount}
+                    stageCols={stageCols}
+                    isFreeTable={isFreeTable}
+                    collapsed={collapsedWorkIds.has(block.work.id)}
+                    isEmptyPending={block.isEmptyPending}
+                    onToggleCollapse={() => onToggleWorkCollapsed(block.work.id)}
+                    onRename={(nextName) => onRenameWork(block.work.id, nextName)}
+                    onPatchPublish={(patch) => onPatchWork(block.work.id, patch)}
+                    onUpdateNaStages={(body) => onUpdateWorkNaStages(block.work.id, body)}
+                    onAddSegment={() => onOpenAddSegment(block.work.id)}
+                    onUngroup={() => onUngroupWork(block)}
+                  />
+                </div>
+              );
+            })}
+
+            {/* 单行独立作品：横向合并「作品 + 分段」两列，标题直接展示并常驻 📎 / + / ··· */}
+            {standaloneCellLayouts.map(({ task, rowIndex, left, top, width, height }) => {
+              const isOffscreen = top + height < 0 || top > 2400 || left + width < 0;
+              const fileCount = artifactSummary.taskCounts[task.id] ?? 0;
+              return (
+                <div
+                  key={`standalone-${task.id}`}
+                  data-testid={`standalone-work-cell-${task.id}`}
+                  style={{
+                    left,
+                    top,
+                    width,
+                    height,
+                    visibility: isOffscreen ? 'hidden' : 'visible',
+                    pointerEvents: isOffscreen ? 'none' : undefined,
+                  }}
+                  className="pointer-events-auto absolute z-[6] flex items-center gap-1.5 border-b border-r border-black/[0.08] bg-white px-2.5 hover:bg-[#FAFAFA]"
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      gridRef.current?.setSelection(
+                        new CombinedSelection(SelectionRegionType.Cells, [
+                          [1, rowIndex],
+                          [1, rowIndex],
+                        ]),
+                      );
+                      gridRef.current?.setActiveCell([1, rowIndex]);
+                      gridRef.current?.getContainer()?.focus();
+                      onSelectCell(task.id, 'title');
+                    }}
+                    onDoubleClick={() => openEditorForCell(1, rowIndex)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setRowContextMenu({
+                        task,
+                        col: columnDefs[1] ?? null,
+                        x: e.clientX,
+                        y: e.clientY,
+                      });
+                    }}
+                    title={`${task.title}（双击编辑标题）`}
+                    className="min-w-0 flex-1 line-clamp-3 break-words py-1.5 text-left text-[13px] font-medium leading-[19px] text-zinc-900 cursor-text"
+                  >
+                    {task.title}
+                  </button>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      data-testid={`standalone-attachment-${task.id}`}
+                      onClick={() => onOpenDetail(task.id, { focusFiles: true })}
+                      aria-label={`任务 ${task.title} 附件`}
+                      title="查看或添加共用资源"
+                      className={cn(
+                        'inline-flex h-5 items-center justify-center gap-0.5 rounded-[2px] text-[11px] transition-colors hover:bg-black/[0.06] cursor-pointer',
+                        fileCount > 0
+                          ? 'px-1 font-medium text-zinc-700 hover:text-zinc-950'
+                          : 'w-5 text-zinc-400 hover:text-zinc-900',
+                      )}
+                    >
+                      <Paperclip className="h-3 w-3" />
+                      {fileCount > 0 && <span className="tabular-nums">{fileCount}</span>}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditorForCell(0, rowIndex)}
+                      aria-label={`将 ${task.title} 归入或拆分为作品`}
+                      title="归入作品 / 拆分分段"
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-[2px] text-zinc-400 transition-colors hover:bg-black/[0.06] hover:text-zinc-900 cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenDetail(task.id)}
+                      aria-label={`查看 ${task.title} 详情`}
+                      title="任务详情"
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-[2px] text-zinc-400 transition-colors hover:bg-black/[0.06] hover:text-zinc-900 cursor-pointer"
+                    >
+                      <MoreHorizontal className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* 左侧「作品」列纵向合并单元格 + 双层级区块边界实线（零上下留白） */}
+            {mergedWorkLayouts.map(({ block, left, top, width, height }) => {
+              const isOffscreen = top + height < 0 || top > 2400 || left + width < 0;
+              const doneCount = block.tasks.filter((t) => isTaskAllStagesDone(t, stageCols)).length;
+              return (
+                <div
+                  key={`merged-${block.work.id}`}
+                  style={{
+                    visibility: isOffscreen ? 'hidden' : 'visible',
+                    pointerEvents: isOffscreen ? 'none' : undefined,
+                  }}
+                >
+                  <div
+                    aria-hidden="true"
+                    style={{ top }}
+                    className="pointer-events-none absolute inset-x-0 z-[8] h-px bg-zinc-300"
+                  />
+                  <div
+                    aria-hidden="true"
+                    style={{ top: top + height - 1 }}
+                    className="pointer-events-none absolute inset-x-0 z-[8] h-px bg-zinc-300"
+                  />
+                  <CanvasWorkBannerOverlay
+                    layout="merged"
+                    worksheetId={worksheet.id}
+                    worksheetName={worksheet.name}
+                    work={block.work}
+                    capsules={artifactSummary.workCapsules[block.work.id] ?? []}
+                    left={left}
+                    width={width}
+                    top={top}
+                    height={height}
                     taskCount={block.tasks.length}
                     doneCount={doneCount}
                     stageCols={stageCols}
