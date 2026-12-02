@@ -37,9 +37,9 @@ import {
 } from './interface';
 import type { ISpriteMap, CombinedSelection, IIndicesMap } from './managers';
 import { CoordinateManager, SpriteManager, ImageManager } from './managers';
-import { getCellRenderer, type ICell, type IInnerCell } from './renderers';
+import type { ICell, IInnerCell } from './renderers';
 import { TouchLayer } from './TouchLayer';
-import { getMaxFreezeColumnCount, getRowControlExtraWidth, measuredCanvas } from './utils';
+import { getMaxFreezeColumnCount, getRowControlExtraWidth } from './utils';
 
 export interface IGridExternalProps {
   theme?: Partial<IGridTheme>;
@@ -659,28 +659,9 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
       return null;
     }
 
-    const cell = getCellContent([activeColumnIndex, activeRowIndex]);
-    const cellRenderer = getCellRenderer(cell.type);
     const originWidth = coordInstance.getColumnWidth(activeColumnIndex);
     const originHeight = coordInstance.getRowHeight(real2RowIndex(activeRowIndex));
 
-    if (cellRenderer?.measure && measuredCanvas?.ctx != null) {
-      const { width, height, totalHeight } = cellRenderer.measure(cell as never, {
-        theme,
-        ctx: measuredCanvas.ctx,
-        width: originWidth,
-        height: originHeight,
-      });
-      return {
-        rowIndex: activeRowIndex,
-        columnIndex: activeColumnIndex,
-        width,
-        height,
-        totalHeight,
-        scrollTop: 0,
-        scrollEnable: totalHeight > height,
-      };
-    }
     return {
       rowIndex: activeRowIndex,
       columnIndex: activeColumnIndex,
@@ -690,7 +671,7 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
       scrollTop: 0,
       scrollEnable: false,
     };
-  }, [activeColumnIndex, activeRowIndex, coordInstance, theme, getCellContent, real2RowIndex]);
+  }, [activeColumnIndex, activeRowIndex, coordInstance, real2RowIndex]);
 
   const scrollEnable =
     hoverRegionType !== RegionType.None &&
