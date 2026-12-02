@@ -92,6 +92,7 @@ import { ColumnHeaderMenu } from '@/components/worksheet/ColumnHeaderMenu.js';
 import { isSystemColumnHidden } from '@/components/worksheet/FieldVisibilityPopover.js';
 import { StageAssigneeInput } from '@/components/worksheet/StageAssigneeInput.js';
 import { WorkAttachmentSlots } from '@/components/worksheet/WorkBannerRow.js';
+import { gridTheme } from '@/vendor/teable-grid/configs/gridTheme.js';
 import {
   CellType,
   CombinedSelection,
@@ -109,6 +110,7 @@ import {
   RowControlType,
   SelectionRegionType,
 } from '@/vendor/teable-grid/index.js';
+import { drawMultiLineText } from '@/vendor/teable-grid/renderers/base-renderer/baseRenderer.js';
 
 export type GridDisplaySection = 'published' | 'shelved' | 'normal';
 
@@ -165,38 +167,49 @@ function isTaskAllStagesDone(task: TaskDetail, stageCols: ColumnConfig[]): boole
 }
 
 let cachedMeasureCtx: CanvasRenderingContext2D | null = null;
-function getMeasureCtx(): CanvasRenderingContext2D | null {
+function getMeasureCtx(font: string): CanvasRenderingContext2D | null {
   if (typeof document === 'undefined') return null;
   if (!cachedMeasureCtx) {
     const c = document.createElement('canvas');
     cachedMeasureCtx = c.getContext('2d');
   }
   if (cachedMeasureCtx) {
-    cachedMeasureCtx.font =
-      '400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+    cachedMeasureCtx.font = font;
   }
   return cachedMeasureCtx;
 }
 
-/** 估算文本在给定可用宽度下自动换行后的行数（最多 3 行，避免极端长链接撑爆行高） */
-function estimateWrappedLines(text: string, availableWidth: number, maxLines = 3): number {
+/** 复用 teable-grid 的 drawMultiLineText 计算文本在给定可用宽度下的精确换行行数（最多 3 行） */
+function estimateWrappedLines(
+  text: string,
+  availableWidth: number,
+  maxLines = 3,
+  isHtmlStandalone = false,
+): number {
   if (!text || availableWidth <= 24) return 1;
-  const ctx = getMeasureCtx();
-  const paragraphs = text.split(/\r?\n/);
-  let totalLines = 0;
-  for (const para of paragraphs) {
-    if (!para) {
-      totalLines += 1;
-    } else if (!ctx) {
-      totalLines += Math.max(1, Math.ceil((para.length * 13) / availableWidth));
-    } else {
-      const w = ctx.measureText(para).width;
-      // 留 12% 折行安全余量（匹配 Canvas 字体度量差异与中英混排折行）
-      totalLines += w <= availableWidth * 0.92 ? 1 : Math.ceil((w * 1.12) / availableWidth);
+  const fontSize = isHtmlStandalone ? 13 : gridTheme.fontSizeSM;
+  const font = isHtmlStandalone
+    ? `500 13px ${gridTheme.fontFamily}`
+    : `${gridTheme.fontSizeSM}px ${gridTheme.fontFamily}`;
+  const ctx = getMeasureCtx(font);
+  if (!ctx) {
+    const paragraphs = text.split(/\r?\n/);
+    let totalLines = 0;
+    for (const para of paragraphs) {
+      totalLines += para ? Math.max(1, Math.ceil((para.length * fontSize) / availableWidth)) : 1;
+      if (totalLines >= maxLines) return maxLines;
     }
-    if (totalLines >= maxLines) return maxLines;
+    return Math.max(1, Math.min(maxLines, totalLines));
   }
-  return Math.max(1, Math.min(maxLines, totalLines));
+  const lines = drawMultiLineText(ctx, {
+    text,
+    maxLines,
+    fontSize,
+    lineHeight: 22,
+    maxWidth: availableWidth,
+    needRender: false,
+  });
+  return Math.max(1, Math.min(maxLines, lines.length));
 }
 
 // ---- Canvas Work Group Banner Overlay Item ----
@@ -497,10 +510,12 @@ function CanvasWorkBannerOverlay({
           {!isMerged && collapseBtn}
 
           {renaming ? (
-            <div className={cn('relative z-40 self-start', isMerged ? 'flex-1' : 'pt-[5px]')}>
+            <div
+              className={cn('relative z-20 min-w-0', isMerged ? 'flex-1' : 'w-[min(480px,55vw)]')}
+            >
               <textarea
                 ref={renameInputRef}
-                rows={2}
+                rows={isMerged ? 2 : 1}
                 value={nameDraft}
                 disabled={savingName}
                 onChange={(e) => {
@@ -530,10 +545,7 @@ function CanvasWorkBannerOverlay({
                 }}
                 aria-label={`重命名作品 ${work.name}`}
                 maxLength={80}
-                className={cn(
-                  'min-h-[30px] resize-none rounded-[2px] border border-zinc-900 bg-white px-2 py-1 text-[13px] font-semibold leading-snug text-zinc-950 shadow-md outline-none',
-                  isMerged ? 'w-[240px]' : 'w-[min(480px,55vw)]',
-                )}
+                className="block w-full resize-none rounded-none bg-white px-1.5 py-0.5 text-[13px] font-medium leading-[19px] text-zinc-900 ring-2 ring-inset ring-blue-600 outline-none"
               />
             </div>
           ) : (
@@ -915,15 +927,15 @@ function CanvasInlineTextOverlay({
       style={{
         left: rect.x,
         top: rect.y,
-        width: Math.max(rect.width, useTextarea ? 240 : 160),
-        ...(useTextarea ? { minHeight: Math.max(rect.height, 88) } : { height: rect.height }),
+        width: rect.width,
+        height: rect.height,
       }}
       className="pointer-events-auto absolute z-30"
     >
       {useTextarea ? (
         <textarea
           ref={textareaRef}
-          rows={3}
+          rows={1}
           maxLength={2000}
           value={draft}
           disabled={saving}
@@ -941,8 +953,8 @@ function CanvasInlineTextOverlay({
             void commitValue(false);
           }}
           aria-label={`编辑 ${columnKey}`}
-          title="Shift+Enter 换行，Enter 保存"
-          className="block min-h-[88px] w-full resize-y rounded-[2px] bg-white px-2 py-1.5 text-[13px] leading-snug text-zinc-950 shadow-md ring-2 ring-blue-600 outline-none"
+          title={required ? 'Enter 保存' : 'Shift+Enter 换行，Enter 保存'}
+          className="block h-full w-full resize-none overflow-y-auto rounded-none bg-white px-2.5 py-[7px] text-[13px] leading-[22px] text-zinc-950 ring-2 ring-inset ring-blue-600 outline-none"
         />
       ) : (
         <input
@@ -964,7 +976,7 @@ function CanvasInlineTextOverlay({
             void commitValue(false);
           }}
           aria-label={`编辑 ${columnKey}`}
-          className="h-full w-full rounded-[2px] bg-white px-2 text-[13px] text-zinc-950 shadow-sm ring-2 ring-blue-600 outline-none"
+          className="h-full w-full rounded-none bg-white px-2.5 text-[13px] text-zinc-950 ring-2 ring-inset ring-blue-600 outline-none"
         />
       )}
 
@@ -2600,12 +2612,14 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
       for (const col of columnDefs) {
         if (!col.isTextCell) continue;
         let text = '';
-        let availWidth = col.width - 24;
+        let availWidth = col.width - 16;
+        let isHtmlStandalone = false;
         if (col.kind === 'title') {
           text = task.title;
           if (hasWorkColumn && !task.workId) {
-            // 单行独立作品横跨「作品 + 分段」两列，右侧预留 📎 + ··· 图标空间
+            // 单行独立作品横跨「作品 + 分段」两列，右侧预留 📎 + + + ··· 图标空间
             availWidth = col0Width + col1Width - 96;
+            isHtmlStandalone = true;
           }
         } else if (col.kind === 'divisionNote') {
           text = task.divisionNote;
@@ -2613,7 +2627,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
           text = task.customValues[col.id] ?? '';
         }
         if (text) {
-          const lines = estimateWrappedLines(text, availWidth, 3);
+          const lines = estimateWrappedLines(text, availWidth, 3, isHtmlStandalone);
           if (lines > maxLines) maxLines = lines;
         }
       }
@@ -2785,10 +2799,28 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
   const activeTextBounds = useMemo(() => {
     void layoutTick;
     if (!activeTextEdit) return null;
-    return (
-      gridRef.current?.getCellBounds([activeTextEdit.colIndex, activeTextEdit.rowIndex]) ?? null
-    );
-  }, [layoutTick, activeTextEdit]);
+    const bounds =
+      gridRef.current?.getCellBounds([activeTextEdit.colIndex, activeTextEdit.rowIndex]) ?? null;
+    if (!bounds) return null;
+    if (
+      hasWorkColumn &&
+      activeTextCol?.kind === 'title' &&
+      activeTextTask &&
+      !activeTextTask.workId
+    ) {
+      const col0 = gridRef.current?.getCellBounds([0, activeTextEdit.rowIndex]);
+      const col1 = gridRef.current?.getCellBounds([1, activeTextEdit.rowIndex]);
+      if (col0 && col1) {
+        return {
+          x: col0.x,
+          y: col0.y,
+          width: col1.x + col1.width - col0.x,
+          height: col0.height,
+        };
+      }
+    }
+    return bounds;
+  }, [layoutTick, activeTextEdit, hasWorkColumn, activeTextCol, activeTextTask]);
 
   const activePopoverTask = activePopover
     ? (visualActiveTasks.find((t) => t.id === activePopover.taskId) ?? null)
@@ -3616,11 +3648,13 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
                   : 'text'
             }
             multiline={
-              activeTextCol.kind === 'divisionNote'
-                ? activeTextTask.divisionNote.includes('\n')
-                : activeTextCol.columnConfig?.type === 'text' &&
-                  (isFreeTable ||
-                    (activeTextTask.customValues[activeTextCol.id] ?? '').includes('\n'))
+              activeTextCol.kind === 'title'
+                ? activeTextBounds.height > 44 || activeTextTask.title.includes('\n')
+                : activeTextCol.kind === 'divisionNote'
+                  ? activeTextTask.divisionNote.includes('\n')
+                  : activeTextCol.columnConfig?.type === 'text' &&
+                    (isFreeTable ||
+                      (activeTextTask.customValues[activeTextCol.id] ?? '').includes('\n'))
             }
             required={activeTextCol.kind === 'title'}
             rect={activeTextBounds}

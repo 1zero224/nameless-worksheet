@@ -345,6 +345,99 @@ export function LocationActionRow({
   );
 }
 
+export function ArtifactVersionPill({
+  artifactId,
+  latestVersionNumber,
+  onClick,
+  testIdPrefix,
+}: {
+  artifactId: string;
+  latestVersionNumber: number | null;
+  onClick: () => void;
+  testIdPrefix?: string;
+}) {
+  if (latestVersionNumber != null) {
+    return (
+      <button
+        type="button"
+        data-testid={testIdPrefix ? `${testIdPrefix}-${artifactId}` : undefined}
+        aria-label="更新版本"
+        title="更新版本"
+        onClick={onClick}
+        className="group/ver relative inline-flex min-w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-full bg-zinc-900 px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-white transition-[min-width,background-color] duration-200 ease-out hover:min-w-[36px] hover:bg-zinc-700 focus-visible:min-w-[36px] focus-visible:bg-zinc-700 focus-visible:outline-none cursor-pointer"
+      >
+        <span
+          data-testid={testIdPrefix ? `artifact-latest-badge-${artifactId}` : undefined}
+          className="whitespace-nowrap tabular-nums opacity-100 transition-opacity duration-75 group-hover/ver:opacity-0 group-focus-visible/ver:opacity-0"
+        >
+          v{latestVersionNumber}
+        </span>
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center whitespace-nowrap opacity-0 transition-opacity delay-75 duration-150 group-hover/ver:opacity-100 group-focus-visible/ver:opacity-100"
+        >
+          更新
+        </span>
+      </button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      data-testid={testIdPrefix ? `${testIdPrefix}-${artifactId}` : undefined}
+      aria-label="更新版本"
+      title="更新版本"
+      onClick={onClick}
+      className="group/ver relative inline-flex min-w-[52px] shrink-0 items-center justify-center overflow-hidden rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-zinc-600 transition-colors duration-200 ease-out hover:bg-zinc-200 hover:text-zinc-950 focus-visible:bg-zinc-200 focus-visible:outline-none cursor-pointer"
+    >
+      <span className="whitespace-nowrap opacity-100 transition-opacity duration-75 group-hover/ver:opacity-0 group-focus-visible/ver:opacity-0">
+        暂无版本
+      </span>
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 flex items-center justify-center whitespace-nowrap opacity-0 transition-opacity delay-75 duration-150 group-hover/ver:opacity-100 group-focus-visible/ver:opacity-100"
+      >
+        更新
+      </span>
+    </button>
+  );
+}
+
+export function useDeleteArtifactMutation() {
+  const queryClient = useQueryClient();
+  const { pushToast } = useToast();
+  return useMutation({
+    mutationFn: (art: ArtifactDetail) => apiFetch(`/api/artifacts/${art.id}`, { method: 'DELETE' }),
+    onSuccess: (_res, art) => {
+      invalidateArtifactQueries(queryClient, {
+        worksheetId: art.worksheetId,
+        workId: art.workId,
+        taskId: art.taskId,
+      });
+      pushToast({
+        message: `已删除资源「${art.name}」`,
+        variant: 'info',
+        actionLabel: '撤销',
+        onAction: async () => {
+          await apiFetch(`/api/artifacts/${art.id}/restore`, { method: 'POST' });
+          invalidateArtifactQueries(queryClient, {
+            worksheetId: art.worksheetId,
+            workId: art.workId,
+            taskId: art.taskId,
+          });
+          pushToast({ message: `已恢复资源「${art.name}」`, variant: 'success' });
+        },
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        message: err instanceof ApiError ? err.message : '删除资源失败',
+        variant: 'error',
+      });
+    },
+  });
+}
+
 export function ArtifactCardList({
   artifacts,
   highlightedArtifactId = null,
@@ -387,36 +480,7 @@ export function ArtifactCardList({
     fallbackVersionNumber: number | null;
   } | null>(null);
 
-  const deleteArtifactMutation = useMutation({
-    mutationFn: (art: ArtifactDetail) => apiFetch(`/api/artifacts/${art.id}`, { method: 'DELETE' }),
-    onSuccess: (_res, art) => {
-      invalidateArtifactQueries(queryClient, {
-        worksheetId: art.worksheetId,
-        workId: art.workId,
-        taskId: art.taskId,
-      });
-      pushToast({
-        message: `已删除资源「${art.name}」`,
-        variant: 'info',
-        actionLabel: '撤销',
-        onAction: async () => {
-          await apiFetch(`/api/artifacts/${art.id}/restore`, { method: 'POST' });
-          invalidateArtifactQueries(queryClient, {
-            worksheetId: art.worksheetId,
-            workId: art.workId,
-            taskId: art.taskId,
-          });
-          pushToast({ message: `已恢复资源「${art.name}」`, variant: 'success' });
-        },
-      });
-    },
-    onError: (err) => {
-      pushToast({
-        message: err instanceof ApiError ? err.message : '删除资源失败',
-        variant: 'error',
-      });
-    },
-  });
+  const deleteArtifactMutation = useDeleteArtifactMutation();
 
   const deleteVersionMutation = useMutation({
     mutationFn: ({ version }: { artifact: ArtifactDetail; version: ArtifactVersionDetail }) =>
@@ -562,48 +626,12 @@ export function ArtifactCardList({
                 >
                   {art.name}
                 </span>
-                {latest ? (
-                  <button
-                    type="button"
-                    data-testid={`artifact-add-version-${art.id}`}
-                    aria-label="更新版本"
-                    title="更新版本"
-                    onClick={() => setVersionArtifact(art)}
-                    className="group/ver relative inline-flex min-w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-full bg-zinc-900 px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-white transition-[min-width,background-color] duration-200 ease-out hover:min-w-[36px] hover:bg-zinc-700 focus-visible:min-w-[36px] focus-visible:bg-zinc-700 focus-visible:outline-none cursor-pointer"
-                  >
-                    <span
-                      data-testid={`artifact-latest-badge-${art.id}`}
-                      className="whitespace-nowrap tabular-nums opacity-100 transition-opacity duration-75 group-hover/ver:opacity-0 group-focus-visible/ver:opacity-0"
-                    >
-                      v{latest.versionNumber}
-                    </span>
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 flex items-center justify-center whitespace-nowrap opacity-0 transition-opacity delay-75 duration-150 group-hover/ver:opacity-100 group-focus-visible/ver:opacity-100"
-                    >
-                      更新
-                    </span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid={`artifact-add-version-${art.id}`}
-                    aria-label="更新版本"
-                    title="更新版本"
-                    onClick={() => setVersionArtifact(art)}
-                    className="group/ver relative inline-flex min-w-[52px] shrink-0 items-center justify-center overflow-hidden rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-zinc-600 transition-colors duration-200 ease-out hover:bg-zinc-200 hover:text-zinc-950 focus-visible:bg-zinc-200 focus-visible:outline-none cursor-pointer"
-                  >
-                    <span className="whitespace-nowrap opacity-100 transition-opacity duration-75 group-hover/ver:opacity-0 group-focus-visible/ver:opacity-0">
-                      暂无版本
-                    </span>
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 flex items-center justify-center whitespace-nowrap opacity-0 transition-opacity delay-75 duration-150 group-hover/ver:opacity-100 group-focus-visible/ver:opacity-100"
-                    >
-                      更新
-                    </span>
-                  </button>
-                )}
+                <ArtifactVersionPill
+                  artifactId={art.id}
+                  latestVersionNumber={latest?.versionNumber ?? null}
+                  onClick={() => setVersionArtifact(art)}
+                  testIdPrefix="artifact-add-version"
+                />
                 {!compact && (
                   <span className="hidden shrink-0 text-[11px] text-zinc-400 sm:inline">
                     {actorName} · {timeStr}

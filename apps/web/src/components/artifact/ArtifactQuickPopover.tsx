@@ -5,10 +5,15 @@ import type {
   WorkArtifactsResponse,
 } from '@nw/shared';
 import { useQuery } from '@tanstack/react-query';
-import { MoreHorizontal, PanelRightOpen, Plus, Share2, Upload, X } from 'lucide-react';
+import { MoreHorizontal, PanelRightOpen, Plus, Share2, Trash2, Upload, X } from 'lucide-react';
 import { apiFetch } from '@/api/client.js';
 import { queryKeys } from '@/api/keys.js';
-import { LocationActionRow, sortVersionLocations } from '@/components/artifact/ArtifactCardList.js';
+import {
+  ArtifactVersionPill,
+  LocationActionRow,
+  sortVersionLocations,
+  useDeleteArtifactMutation,
+} from '@/components/artifact/ArtifactCardList.js';
 import {
   buildDefaultArtifactName,
   buildScopeTags,
@@ -18,6 +23,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
   Popover,
   PopoverAnchor,
@@ -74,6 +80,8 @@ export function ArtifactQuickPopoverContent({
   onOpenTaskDetail?: (taskId: string) => void;
   onShare?: () => void;
 }) {
+  const deleteArtifactMutation = useDeleteArtifactMutation();
+
   const workQuery = useQuery<WorkArtifactsResponse>({
     queryKey:
       target.kind === 'work' ? queryKeys.workArtifacts(target.workId) : ['work-art', 'none'],
@@ -220,42 +228,29 @@ export function ArtifactQuickPopoverContent({
                     >
                       {art.name}
                     </span>
-                    {latest && (
-                      <span className="inline-flex shrink-0 items-center gap-1">
-                        <span className="font-mono text-[10.5px] font-semibold text-zinc-500 tabular-nums">
-                          v{latest.versionNumber}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label="更新版本"
-                          title="更新版本"
-                          onClick={() => {
-                            onClose();
-                            onRequestCreateVersion(art);
-                          }}
-                          className="group/ver inline-flex items-center gap-0.5 rounded-[2px] px-1 py-0 text-[10px] font-medium text-zinc-400 hover:bg-black/[0.05] hover:text-zinc-900 cursor-pointer"
-                        >
-                          <Plus className="h-2.5 w-2.5 shrink-0" />
-                          <span className="max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-all duration-150 group-hover/ver:max-w-[26px] group-hover/ver:opacity-100 group-focus-visible/ver:max-w-[26px] group-focus-visible/ver:opacity-100">
-                            更新
-                          </span>
-                        </button>
-                      </span>
-                    )}
+                    <ArtifactVersionPill
+                      artifactId={art.id}
+                      latestVersionNumber={latest?.versionNumber ?? null}
+                      onClick={() => {
+                        onClose();
+                        onRequestCreateVersion(art);
+                      }}
+                    />
                   </div>
-                  {latest && (
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          type="button"
-                          aria-label={`更多操作 ${art.name}`}
-                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-black/[0.05] hover:text-zinc-800 cursor-pointer"
-                        >
-                          <MoreHorizontal className="h-3.5 w-3.5" />
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="min-w-[132px]">
-                        {onRequestAttachFile && !latest.locations.some((l) => l.type === 'r2') && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label={`更多操作 ${art.name}`}
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-black/[0.05] hover:text-zinc-800 cursor-pointer"
+                      >
+                        <MoreHorizontal className="h-3.5 w-3.5" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="min-w-[132px]">
+                      {latest &&
+                        onRequestAttachFile &&
+                        !latest.locations.some((l) => l.type === 'r2') && (
                           <DropdownMenuItem
                             onSelect={() => {
                               onClose();
@@ -266,6 +261,7 @@ export function ArtifactQuickPopoverContent({
                             上传文件
                           </DropdownMenuItem>
                         )}
+                      {latest && (
                         <DropdownMenuItem
                           onSelect={() => {
                             onClose();
@@ -275,9 +271,17 @@ export function ArtifactQuickPopoverContent({
                           <Plus className="h-3.5 w-3.5 text-zinc-400" />
                           补充多网盘
                         </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  )}
+                      )}
+                      {latest && <DropdownMenuSeparator />}
+                      <DropdownMenuItem
+                        variant="destructive"
+                        onSelect={() => deleteArtifactMutation.mutate(art)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        删除资源
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 </div>
 
                 {latest?.note && <div className="text-[11px] text-zinc-500">{latest.note}</div>}
