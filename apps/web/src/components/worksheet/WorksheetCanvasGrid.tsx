@@ -228,6 +228,7 @@ function CanvasWorkBannerOverlay({
   height,
   left,
   width,
+  rowHeadWidth,
   layout = 'banner',
   taskCount,
   doneCount,
@@ -250,6 +251,7 @@ function CanvasWorkBannerOverlay({
   height: number;
   left?: number;
   width?: number;
+  rowHeadWidth?: number;
   layout?: 'banner' | 'merged';
   taskCount: number;
   doneCount: number;
@@ -393,8 +395,10 @@ function CanvasWorkBannerOverlay({
     taskCount === 0
       ? '待添加分段'
       : hasStages
-        ? `已完成 ${doneCount}/${taskCount}`
+        ? `共 ${taskCount} 条 · 已完成 ${doneCount}/${taskCount}`
         : `共 ${taskCount} 条`;
+  const allDone = hasStages && taskCount > 0 && doneCount === taskCount;
+  const donePercent = taskCount > 0 ? Math.round((doneCount / taskCount) * 100) : 0;
 
   const isMerged = layout === 'merged';
   const isSingleRowMerged = isMerged && height < 64;
@@ -418,6 +422,32 @@ function CanvasWorkBannerOverlay({
       ) : (
         <ChevronDown className="h-3.5 w-3.5" />
       )}
+    </button>
+  );
+
+  const publishDot = work.publishStatus !== 'unpublished' && (
+    <span
+      title={
+        work.publishStatus === 'published' && work.publishedAt
+          ? `${PUBLISH_STATUS_LABELS.published} · ${work.publishedAt}`
+          : PUBLISH_STATUS_LABELS[work.publishStatus]
+      }
+      className={cn(
+        'mr-0.5 h-1.5 w-1.5 shrink-0 rounded-full',
+        work.publishStatus === 'published' ? 'bg-emerald-500' : 'bg-zinc-400',
+      )}
+    />
+  );
+
+  const addSegmentBtn = (
+    <button
+      type="button"
+      onClick={onAddSegment}
+      aria-label={`在 ${work.name} 下添加分段`}
+      title={`在 ${work.name} 下添加分段`}
+      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-zinc-400 transition-colors hover:bg-black/[0.06] hover:text-zinc-900 cursor-pointer"
+    >
+      <Plus className="h-3.5 w-3.5" />
     </button>
   );
 
@@ -481,123 +511,386 @@ function CanvasWorkBannerOverlay({
     </DropdownMenu>
   );
 
+  const renameEditor = (
+    <div className="relative z-20 min-w-0 flex-1">
+      <textarea
+        ref={renameInputRef}
+        rows={isMerged && !isSingleRowMerged ? 2 : 1}
+        value={nameDraft}
+        disabled={savingName}
+        onChange={(e) => {
+          setNameDraft(e.target.value);
+          e.target.style.height = 'auto';
+          e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
+        }}
+        onCompositionStart={() => {
+          isComposingRef.current = true;
+        }}
+        onCompositionEnd={() => {
+          isComposingRef.current = false;
+        }}
+        onBlur={() => {
+          if (!isComposingRef.current) void commitRename();
+        }}
+        onKeyDown={(e) => {
+          if (isComposingRef.current || e.nativeEvent.isComposing) return;
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            void commitRename();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            setNameDraft(work.name);
+            setRenaming(false);
+          }
+        }}
+        aria-label={`重命名作品 ${work.name}`}
+        maxLength={80}
+        className="block w-full resize-none rounded-none bg-white px-1.5 py-0.5 text-[13px] font-medium leading-[19px] text-zinc-900 ring-2 ring-inset ring-blue-600 outline-none"
+      />
+    </div>
+  );
+
+  const modals = (
+    <>
+      {!isFreeTable && (
+        <ModalDialog
+          open={pubOpen}
+          onOpenChange={setPubOpen}
+          title={`作品发布信息 · ${work.name}`}
+          maxWidthClass="max-w-xs"
+        >
+          <div className="space-y-3" data-testid="work-publish-popover">
+            {pubErr && (
+              <div className="rounded bg-red-50 px-2 py-1 text-xs text-red-700">{pubErr}</div>
+            )}
+            <div className="flex gap-1.5">
+              {PUBLISH_STATUSES.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setPubStatus(s)}
+                  className={cn(
+                    'flex-1 rounded-[3px] border py-1.5 text-xs font-medium cursor-pointer',
+                    pubStatus === s
+                      ? 'border-zinc-900 bg-zinc-900 text-white'
+                      : 'border-black/[0.1] bg-white text-zinc-700 hover:bg-black/[0.04]',
+                  )}
+                >
+                  {PUBLISH_STATUS_LABELS[s]}
+                </button>
+              ))}
+            </div>
+            <div>
+              <label
+                htmlFor={`work-pub-date-${work.id}`}
+                className="mb-1 block text-xs text-zinc-500"
+              >
+                发布日期
+              </label>
+              <Input
+                id={`work-pub-date-${work.id}`}
+                type="date"
+                value={pubDate}
+                onChange={(e) => setPubDate(e.target.value)}
+                className="h-8 text-xs"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor={`work-pub-url-${work.id}`}
+                className="mb-1 block text-xs text-zinc-500"
+              >
+                发布链接
+              </label>
+              <Input
+                id={`work-pub-url-${work.id}`}
+                type="url"
+                value={pubUrl}
+                onChange={(e) => setPubUrl(e.target.value)}
+                placeholder="https://..."
+                className="h-8 text-xs"
+              />
+            </div>
+            <div className="flex justify-end gap-1.5">
+              <Button type="button" size="sm" variant="secondary" onClick={() => setPubOpen(false)}>
+                取消
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={savingPub}
+                onClick={() => void handleSavePublish()}
+              >
+                {savingPub ? '保存中…' : '保存'}
+              </Button>
+            </div>
+          </div>
+        </ModalDialog>
+      )}
+
+      {!isFreeTable && hasStages && (
+        <ModalDialog
+          open={naOpen}
+          onOpenChange={setNaOpen}
+          title={`工序编辑 · ${work.name}`}
+          description="勾选本作不适用的工序后，本作品下空白未开始的对应工序格将自动填为「不适用」，后续新增或移入的任务也会自动继承；单条任务仍可单独改回。"
+          maxWidthClass="max-w-sm"
+        >
+          <div className="space-y-3" data-testid="work-na-stages-dialog">
+            {naErr && (
+              <div className="rounded bg-red-50 px-2.5 py-1.5 text-xs text-red-700">{naErr}</div>
+            )}
+            <div className="max-h-56 space-y-1 overflow-y-auto rounded-[4px] border border-black/[0.08] bg-zinc-50/60 p-1.5">
+              {stageCols.map((col) => {
+                const checked = naSelected.has(col.id);
+                return (
+                  <label
+                    key={col.id}
+                    data-testid={`work-na-stage-option-${col.id}`}
+                    className="flex cursor-pointer items-center gap-2 rounded-[3px] px-2 py-1.5 text-xs text-zinc-800 hover:bg-white"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        const nextChecked = e.target.checked;
+                        setNaSelected((prev) => {
+                          const next = new Set(prev);
+                          if (nextChecked) next.add(col.id);
+                          else next.delete(col.id);
+                          return next;
+                        });
+                      }}
+                      className="h-3.5 w-3.5 accent-zinc-900"
+                    />
+                    <span className="min-w-0 flex-1 truncate font-medium">{col.name}</span>
+                    {checked && <span className="text-[11px] text-zinc-400">不适用</span>}
+                  </label>
+                );
+              })}
+            </div>
+            <div className="space-y-2 border-t border-black/[0.06] pt-2.5">
+              <label className="flex cursor-pointer items-start gap-2 text-xs text-zinc-600">
+                <input
+                  type="checkbox"
+                  data-testid="work-na-overwrite-checkbox"
+                  checked={naOverwrite}
+                  onChange={(e) => setNaOverwrite(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5 accent-zinc-900"
+                />
+                <span>强制覆盖已有内容（默认跳过已填负责人、备注或进行中/已完成的工序格）</span>
+              </label>
+              {removedNaCount > 0 && (
+                <label className="flex cursor-pointer items-start gap-2 text-xs text-zinc-600">
+                  <input
+                    type="checkbox"
+                    data-testid="work-na-restore-checkbox"
+                    checked={naRestoreRemoved}
+                    onChange={(e) => setNaRestoreRemoved(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 accent-zinc-900"
+                  />
+                  <span>将取消勾选工序中的空白「不适用」格恢复为「未开始」</span>
+                </label>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <Button type="button" size="sm" variant="secondary" onClick={() => setNaOpen(false)}>
+                取消
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                data-testid="work-na-stages-save"
+                disabled={savingNa}
+                onClick={() => void handleSaveNaStages()}
+              >
+                {savingNa ? '保存中…' : '保存并应用'}
+              </Button>
+            </div>
+          </div>
+        </ModalDialog>
+      )}
+    </>
+  );
+
+  if (isMerged) {
+    return (
+      <div
+        data-testid={`work-banner-${work.id}`}
+        data-work-banner={work.id}
+        style={{ left: left ?? 0, top, width: width ?? 220, height }}
+        className={cn(
+          'pointer-events-auto absolute border-r border-r-black/[0.08] bg-[#F7F8FA] transition-colors',
+          renaming ? 'z-30 overflow-visible' : 'z-10 overflow-hidden',
+        )}
+      >
+        <div
+          style={stickyOffset > 0 ? { transform: `translateY(${stickyOffset}px)` } : undefined}
+          className={cn(
+            isSingleRowMerged
+              ? 'flex h-full items-center gap-1.5 px-2'
+              : 'flex flex-col gap-1.5 px-2 py-2',
+          )}
+        >
+          <div
+            className={cn(
+              'flex min-w-0 gap-1.5',
+              isSingleRowMerged ? 'flex-1 items-center' : 'w-full items-start',
+            )}
+          >
+            {collapseBtn}
+
+            {renaming ? (
+              renameEditor
+            ) : (
+              <button
+                type="button"
+                onDoubleClick={() => setRenaming(true)}
+                title={`${work.name}（双击重命名）`}
+                className={cn(
+                  'min-w-0 flex-1 text-left text-[13px] font-medium leading-[19px] text-zinc-900 hover:text-zinc-600 cursor-text',
+                  isSingleRowMerged ? 'truncate' : 'line-clamp-3 break-words',
+                )}
+              >
+                {work.name}
+              </button>
+            )}
+          </div>
+
+          <div
+            className={cn(
+              'flex items-center',
+              isSingleRowMerged ? 'shrink-0 gap-0.5' : 'flex-wrap gap-1 pl-[26px]',
+            )}
+          >
+            <span data-testid={`work-progress-${work.id}`} className="sr-only">
+              {progressText}
+            </span>
+            {publishDot}
+
+            <WorkAttachmentSlots
+              worksheetId={worksheetId}
+              worksheetName={worksheetName}
+              workId={work.id}
+              workName={work.name}
+              capsules={capsules}
+              compact
+              iconOnly
+            />
+
+            {addSegmentBtn}
+            {menuTriggerBtn}
+            {modals}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const resolvedRowHeadWidth = rowHeadWidth ?? 64;
+  const resolvedWorkLeft = left ?? resolvedRowHeadWidth;
+  const resolvedWorkWidth = width ?? 220;
+
   return (
     <div
       data-testid={`work-banner-${work.id}`}
       data-work-banner={work.id}
-      style={isMerged ? { left: left ?? 0, top, width: width ?? 220, height } : { top, height }}
+      style={{ top, height }}
       className={cn(
-        'pointer-events-auto absolute border-y border-zinc-300/90 transition-colors',
-        isMerged
-          ? 'border-r border-r-black/[0.08] bg-[#F7F8FA]'
-          : 'inset-x-0 flex items-center justify-start gap-2 bg-[#F7F8FA] pl-2.5 pr-5',
+        'pointer-events-auto absolute inset-x-0 border-b border-zinc-300/90 bg-white transition-colors',
         renaming ? 'z-30 overflow-visible' : 'z-10 overflow-hidden',
       )}
     >
+      {/* 左侧行号列占位槽（与数据行冻结行号列严格对齐） */}
       <div
-        style={
-          isMerged && stickyOffset > 0 ? { transform: `translateY(${stickyOffset}px)` } : undefined
-        }
-        className={cn(
-          isMerged
-            ? isSingleRowMerged
-              ? 'flex h-full items-center gap-1.5 px-2.5'
-              : 'flex flex-col gap-1.5 px-2.5 py-2'
-            : 'contents',
-        )}
+        aria-hidden="true"
+        style={{ width: resolvedRowHeadWidth }}
+        className="pointer-events-none absolute inset-y-0 left-0 z-[2] border-r border-black/[0.08] bg-white"
+      />
+
+      {/* 与表头列对齐的作品列 + 右侧轻量摘要区 */}
+      <div
+        style={{ left: resolvedWorkLeft }}
+        className="absolute inset-y-0 right-0 flex items-stretch"
       >
         <div
-          className={cn(
-            'flex min-w-0 items-center',
-            isMerged ? (isSingleRowMerged ? 'flex-1' : 'w-full') : 'shrink gap-1.5',
-          )}
+          style={{ width: resolvedWorkWidth }}
+          className="flex h-full shrink-0 items-center gap-1.5 border-r border-black/[0.08] bg-[#F7F8FA] px-2"
         >
-          {!isMerged && collapseBtn}
+          {collapseBtn}
 
           {renaming ? (
-            <div
-              className={cn('relative z-20 min-w-0', isMerged ? 'flex-1' : 'w-[min(480px,55vw)]')}
-            >
-              <textarea
-                ref={renameInputRef}
-                rows={isMerged ? 2 : 1}
-                value={nameDraft}
-                disabled={savingName}
-                onChange={(e) => {
-                  setNameDraft(e.target.value);
-                  e.target.style.height = 'auto';
-                  e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
-                }}
-                onCompositionStart={() => {
-                  isComposingRef.current = true;
-                }}
-                onCompositionEnd={() => {
-                  isComposingRef.current = false;
-                }}
-                onBlur={() => {
-                  if (!isComposingRef.current) void commitRename();
-                }}
-                onKeyDown={(e) => {
-                  if (isComposingRef.current || e.nativeEvent.isComposing) return;
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    void commitRename();
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    setNameDraft(work.name);
-                    setRenaming(false);
-                  }
-                }}
-                aria-label={`重命名作品 ${work.name}`}
-                maxLength={80}
-                className="block w-full resize-none rounded-none bg-white px-1.5 py-0.5 text-[13px] font-medium leading-[19px] text-zinc-900 ring-2 ring-inset ring-blue-600 outline-none"
-              />
-            </div>
+            renameEditor
           ) : (
             <button
               type="button"
               onDoubleClick={() => setRenaming(true)}
               title={`${work.name}（双击重命名）`}
-              className={cn(
-                'min-w-0 text-left text-[13px] font-medium text-zinc-900 hover:text-zinc-600 cursor-text',
-                isMerged
-                  ? isSingleRowMerged
-                    ? 'flex-1 line-clamp-2 leading-[19px] break-words'
-                    : 'flex-1 line-clamp-3 leading-[19px] break-words'
-                  : 'truncate',
-              )}
+              className="min-w-0 flex-1 truncate text-left text-[13px] font-medium leading-[19px] text-zinc-900 hover:text-zinc-600 cursor-text"
             >
               {work.name}
             </button>
           )}
+
+          <div className="flex shrink-0 items-center gap-0.5">
+            {publishDot}
+            {addSegmentBtn}
+            {menuTriggerBtn}
+          </div>
         </div>
 
-        <div
-          className={cn(
-            'flex items-center',
-            isMerged
-              ? isSingleRowMerged
-                ? 'shrink-0 gap-0.5'
-                : 'flex-wrap gap-1'
-              : 'shrink-0 gap-1',
-          )}
-        >
-          <span data-testid={`work-progress-${work.id}`} className="sr-only">
-            {progressText}
-          </span>
-          {work.publishStatus !== 'unpublished' && (
-            <span
-              title={
-                work.publishStatus === 'published' && work.publishedAt
-                  ? `${PUBLISH_STATUS_LABELS.published} · ${work.publishedAt}`
-                  : PUBLISH_STATUS_LABELS[work.publishStatus]
-              }
-              className={cn(
-                'mr-0.5 h-1.5 w-1.5 shrink-0 rounded-full',
-                work.publishStatus === 'published' ? 'bg-emerald-500' : 'bg-zinc-400',
+        <div className="flex min-w-0 flex-1 items-center gap-2.5 bg-white px-2.5 transition-colors hover:bg-[#FAFAFA]">
+          {taskCount > 0 ? (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              title={`点击展开 ${work.name} 的 ${taskCount} 条分段`}
+              className="inline-flex min-w-0 items-center gap-2 rounded-[2px] py-0.5 text-left transition-colors hover:text-zinc-900 cursor-pointer"
+            >
+              <span
+                data-testid={`work-progress-${work.id}`}
+                className={cn(
+                  'truncate text-xs tabular-nums',
+                  allDone ? 'font-medium text-emerald-600' : 'text-zinc-500',
+                )}
+              >
+                {progressText}
+              </span>
+              {hasStages && (
+                <span
+                  aria-hidden="true"
+                  className="hidden h-1.5 w-14 shrink-0 overflow-hidden rounded-full bg-zinc-200/80 sm:inline-block"
+                >
+                  <span
+                    style={{ width: `${donePercent}%` }}
+                    className={cn(
+                      'block h-full rounded-full transition-[width]',
+                      allDone ? 'bg-emerald-500' : 'bg-zinc-500',
+                    )}
+                  />
+                </span>
               )}
-            />
+            </button>
+          ) : (
+            <div className="inline-flex min-w-0 items-center gap-2">
+              <span
+                data-testid={`work-progress-${work.id}`}
+                className="truncate text-xs text-zinc-400"
+              >
+                {progressText}
+              </span>
+              <button
+                type="button"
+                onClick={onAddSegment}
+                className="inline-flex h-5 shrink-0 items-center gap-0.5 rounded-[2px] px-1.5 text-[11px] font-medium text-zinc-500 transition-colors hover:bg-black/[0.06] hover:text-zinc-900 cursor-pointer"
+              >
+                <Plus className="h-3 w-3" />
+                <span>添加分段</span>
+              </button>
+            </div>
           )}
+
+          <span aria-hidden="true" className="h-3 w-px shrink-0 bg-black/[0.08]" />
 
           <WorkAttachmentSlots
             worksheetId={worksheetId}
@@ -609,190 +902,7 @@ function CanvasWorkBannerOverlay({
             iconOnly
           />
 
-          <button
-            type="button"
-            onClick={onAddSegment}
-            aria-label={`在 ${work.name} 下添加分段`}
-            title={`在 ${work.name} 下添加分段`}
-            className="inline-flex h-5 w-5 items-center justify-center rounded-[2px] text-zinc-400 transition-colors hover:bg-black/[0.06] hover:text-zinc-900 cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
-
-          {isMerged && collapseBtn}
-
-          {menuTriggerBtn}
-
-          {!isFreeTable && (
-            <ModalDialog
-              open={pubOpen}
-              onOpenChange={setPubOpen}
-              title={`作品发布信息 · ${work.name}`}
-              maxWidthClass="max-w-xs"
-            >
-              <div className="space-y-3" data-testid="work-publish-popover">
-                {pubErr && (
-                  <div className="rounded bg-red-50 px-2 py-1 text-xs text-red-700">{pubErr}</div>
-                )}
-                <div className="flex gap-1.5">
-                  {PUBLISH_STATUSES.map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      onClick={() => setPubStatus(s)}
-                      className={cn(
-                        'flex-1 rounded-[3px] border py-1.5 text-xs font-medium cursor-pointer',
-                        pubStatus === s
-                          ? 'border-zinc-900 bg-zinc-900 text-white'
-                          : 'border-black/[0.1] bg-white text-zinc-700 hover:bg-black/[0.04]',
-                      )}
-                    >
-                      {PUBLISH_STATUS_LABELS[s]}
-                    </button>
-                  ))}
-                </div>
-                <div>
-                  <label
-                    htmlFor={`work-pub-date-${work.id}`}
-                    className="mb-1 block text-xs text-zinc-500"
-                  >
-                    发布日期
-                  </label>
-                  <Input
-                    id={`work-pub-date-${work.id}`}
-                    type="date"
-                    value={pubDate}
-                    onChange={(e) => setPubDate(e.target.value)}
-                    className="h-8 text-xs"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor={`work-pub-url-${work.id}`}
-                    className="mb-1 block text-xs text-zinc-500"
-                  >
-                    发布链接
-                  </label>
-                  <Input
-                    id={`work-pub-url-${work.id}`}
-                    type="url"
-                    value={pubUrl}
-                    onChange={(e) => setPubUrl(e.target.value)}
-                    placeholder="https://..."
-                    className="h-8 text-xs"
-                  />
-                </div>
-                <div className="flex justify-end gap-1.5">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => setPubOpen(false)}
-                  >
-                    取消
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={savingPub}
-                    onClick={() => void handleSavePublish()}
-                  >
-                    {savingPub ? '保存中…' : '保存'}
-                  </Button>
-                </div>
-              </div>
-            </ModalDialog>
-          )}
-
-          {!isFreeTable && hasStages && (
-            <ModalDialog
-              open={naOpen}
-              onOpenChange={setNaOpen}
-              title={`工序编辑 · ${work.name}`}
-              description="勾选本作不适用的工序后，本作品下空白未开始的对应工序格将自动填为「不适用」，后续新增或移入的任务也会自动继承；单条任务仍可单独改回。"
-              maxWidthClass="max-w-sm"
-            >
-              <div className="space-y-3" data-testid="work-na-stages-dialog">
-                {naErr && (
-                  <div className="rounded bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
-                    {naErr}
-                  </div>
-                )}
-                <div className="max-h-56 space-y-1 overflow-y-auto rounded-[4px] border border-black/[0.08] bg-zinc-50/60 p-1.5">
-                  {stageCols.map((col) => {
-                    const checked = naSelected.has(col.id);
-                    return (
-                      <label
-                        key={col.id}
-                        data-testid={`work-na-stage-option-${col.id}`}
-                        className="flex cursor-pointer items-center gap-2 rounded-[3px] px-2 py-1.5 text-xs text-zinc-800 hover:bg-white"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => {
-                            const nextChecked = e.target.checked;
-                            setNaSelected((prev) => {
-                              const next = new Set(prev);
-                              if (nextChecked) next.add(col.id);
-                              else next.delete(col.id);
-                              return next;
-                            });
-                          }}
-                          className="h-3.5 w-3.5 accent-zinc-900"
-                        />
-                        <span className="min-w-0 flex-1 truncate font-medium">{col.name}</span>
-                        {checked && <span className="text-[11px] text-zinc-400">不适用</span>}
-                      </label>
-                    );
-                  })}
-                </div>
-                <div className="space-y-2 border-t border-black/[0.06] pt-2.5">
-                  <label className="flex cursor-pointer items-start gap-2 text-xs text-zinc-600">
-                    <input
-                      type="checkbox"
-                      data-testid="work-na-overwrite-checkbox"
-                      checked={naOverwrite}
-                      onChange={(e) => setNaOverwrite(e.target.checked)}
-                      className="mt-0.5 h-3.5 w-3.5 accent-zinc-900"
-                    />
-                    <span>强制覆盖已有内容（默认跳过已填负责人、备注或进行中/已完成的工序格）</span>
-                  </label>
-                  {removedNaCount > 0 && (
-                    <label className="flex cursor-pointer items-start gap-2 text-xs text-zinc-600">
-                      <input
-                        type="checkbox"
-                        data-testid="work-na-restore-checkbox"
-                        checked={naRestoreRemoved}
-                        onChange={(e) => setNaRestoreRemoved(e.target.checked)}
-                        className="mt-0.5 h-3.5 w-3.5 accent-zinc-900"
-                      />
-                      <span>将取消勾选工序中的空白「不适用」格恢复为「未开始」</span>
-                    </label>
-                  )}
-                </div>
-                <div className="flex justify-end gap-2 pt-1">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => setNaOpen(false)}
-                  >
-                    取消
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    data-testid="work-na-stages-save"
-                    disabled={savingNa}
-                    onClick={() => void handleSaveNaStages()}
-                  >
-                    {savingNa ? '保存中…' : '保存并应用'}
-                  </Button>
-                </div>
-              </div>
-            </ModalDialog>
-          )}
+          {modals}
         </div>
       </div>
     </div>
@@ -3086,6 +3196,21 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     return gridRef.current?.getGroupHeadersLayout() ?? [];
   }, [layoutTick]);
 
+  // 读取当前帧的左侧「作品」列几何坐标（用于折叠态与展开态对齐表头列与行号列）
+  const workColumnMetrics = useMemo(() => {
+    void layoutTick;
+    const rowHeadWidth = gridRef.current?.getRowHeadWidth() ?? 64;
+    if (!hasWorkColumn) {
+      return { rowHeadWidth, left: rowHeadWidth, width: columnDefs[0]?.width ?? 220 };
+    }
+    const col0 = gridRef.current?.getColumnHeaderBounds(0);
+    return {
+      rowHeadWidth,
+      left: col0?.x ?? rowHeadWidth,
+      width: col0?.width ?? columnDefs[0]?.width ?? 220,
+    };
+  }, [layoutTick, hasWorkColumn, columnDefs]);
+
   // 读取当前帧的左侧「作品」列纵向合并单元格与独立任务左格坐标
   const { mergedWorkLayouts, standaloneCellLayouts } = useMemo(() => {
     void layoutTick;
@@ -3776,11 +3901,19 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
                     pointerEvents: isOffscreen ? 'none' : undefined,
                   }}
                 >
+                  <div
+                    aria-hidden="true"
+                    style={{ top: Math.max(0, relativeTop - 1) }}
+                    className="pointer-events-none absolute inset-x-0 z-[12] h-px bg-zinc-300/90"
+                  />
                   <CanvasWorkBannerOverlay
                     worksheetId={worksheet.id}
                     worksheetName={worksheet.name}
                     work={block.work}
                     capsules={artifactSummary.workCapsules[block.work.id] ?? []}
+                    left={workColumnMetrics.left}
+                    width={workColumnMetrics.width}
+                    rowHeadWidth={workColumnMetrics.rowHeadWidth}
                     top={relativeTop}
                     height={hdr.height}
                     taskCount={block.tasks.length}
@@ -3901,13 +4034,13 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
                 >
                   <div
                     aria-hidden="true"
-                    style={{ top }}
-                    className="pointer-events-none absolute inset-x-0 z-[8] h-px bg-zinc-300"
+                    style={{ top: Math.max(0, top - 1) }}
+                    className="pointer-events-none absolute inset-x-0 z-[12] h-px bg-zinc-300/90"
                   />
                   <div
                     aria-hidden="true"
                     style={{ top: top + height - 1 }}
-                    className="pointer-events-none absolute inset-x-0 z-[8] h-px bg-zinc-300"
+                    className="pointer-events-none absolute inset-x-0 z-[12] h-px bg-zinc-300/90"
                   />
                   <CanvasWorkBannerOverlay
                     layout="merged"

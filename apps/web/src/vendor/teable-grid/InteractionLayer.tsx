@@ -980,7 +980,7 @@ export const InteractionLayerBase: ForwardRefRenderFunction<
             top: coordInstance.getRowOffset(real2RowIndex(activeCellBound.rowIndex)) - scrollTop + 4,
             left:
               coordInstance.getColumnRelativeOffset(activeCellBound.columnIndex + 1, scrollLeft) -
-              10,
+              12,
           }}
           containerRef={containerRef}
           activeCellBound={activeCellBound}

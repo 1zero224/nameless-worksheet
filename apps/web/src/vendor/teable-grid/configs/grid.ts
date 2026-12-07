@@ -8,7 +8,7 @@ export const GRID_DEFAULT = {
   rowHeadWidth: 64,
   rowHeadIconPaddingTop: 10,
   appendRowHeight: 34,
-  groupHeaderHeight: 40,
+  groupHeaderHeight: 36,
   maxRowCount: 5,
 
   // Column

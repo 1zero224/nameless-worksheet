@@ -1,5 +1,5 @@
-import type { ForwardRefRenderFunction, MutableRefObject, ReactNode, UIEvent } from 'react';
-import { useMemo, useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
+import type { ForwardRefRenderFunction, MutableRefObject } from 'react';
+import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
 import { GRID_DEFAULT } from './configs';
 import { useEventListener } from './hooks';
 import type { IActiveCellBound } from './interface';
@@ -17,96 +17,138 @@ export interface CellScrollerRef {
   reset: () => void;
 }
 
-const { cellScrollBarPaddingY } = GRID_DEFAULT;
+const { cellScrollBarPaddingY, cellScrollBarMinHeight } = GRID_DEFAULT;
 
 const CellScrollerBase: ForwardRefRenderFunction<CellScrollerRef, CellScrollerProps> = (
   props,
   ref
 ) => {
   const { containerRef, style, scrollEnable, activeCellBound, setCellScrollTop } = props;
-  const { height: containerHeight, totalHeight: scrollHeight } = activeCellBound;
+  const { height: containerHeight, totalHeight: scrollHeight, scrollTop } = activeCellBound;
 
-  const verticalScrollRef = useRef<HTMLDivElement | null>(null);
-  const offsetY = useRef(0);
-  const lastScrollTop = useRef(0);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const dragStateRef = useRef<{ startY: number; startScrollTop: number } | null>(null);
+
+  const trackHeight = Math.max(0, containerHeight - cellScrollBarPaddingY * 2);
+  const maxScrollTop = Math.max(0, scrollHeight - containerHeight);
+  const thumbHeight =
+    scrollHeight > 0
+      ? Math.max(
+          cellScrollBarMinHeight,
+          Math.min(trackHeight, Math.round((containerHeight / scrollHeight) * trackHeight))
+        )
+      : trackHeight;
+  const maxThumbTop = Math.max(0, trackHeight - thumbHeight);
+  const thumbTop =
+    maxScrollTop > 0 ? Math.min(maxThumbTop, (scrollTop / maxScrollTop) * maxThumbTop) : 0;
 
   useImperativeHandle(ref, () => ({
     reset: () => {
-      if (verticalScrollRef.current) {
-        verticalScrollRef.current.scrollTop = 0;
-        setCellScrollTop(0);
-      }
+      setCellScrollTop(0);
     },
   }));
 
-  const onScroll = (e: UIEvent<HTMLDivElement>) => {
-    if (!verticalScrollRef.current) return;
-
-    const el = e.target as HTMLElement;
-    const { scrollTop: newScrollTop } = el;
-    const delta = lastScrollTop.current - newScrollTop;
-    const scrollableHeight = el.scrollHeight - el.clientHeight;
-    lastScrollTop.current = newScrollTop;
-
-    if (
-      scrollableHeight > 0 &&
-      (Math.abs(delta) > 2000 || newScrollTop === 0 || newScrollTop === scrollableHeight) &&
-      scrollHeight > el.scrollHeight + 5
-    ) {
-      const prog = newScrollTop / scrollableHeight;
-      const recomputed = (scrollHeight - el.clientHeight) * prog;
-      offsetY.current = recomputed - newScrollTop;
-    }
-    const scrollTop = newScrollTop + offsetY.current;
-
-    setCellScrollTop(scrollTop);
-  };
-
-  const scrollHandler = useCallback((deltaY: number) => {
-    if (verticalScrollRef.current) {
-      const realDeltaY = deltaY;
-      verticalScrollRef.current.scrollTop = verticalScrollRef.current.scrollTop + realDeltaY;
-    }
-  }, []);
+  const clampScrollTop = useCallback(
+    (next: number) => Math.max(0, Math.min(maxScrollTop, next)),
+    [maxScrollTop]
+  );
 
   const onWheel = useCallback(
     (event: Event) => {
-      if (!scrollEnable) return;
+      if (!scrollEnable && !trackRef.current?.contains(event.target as Node)) return;
+      if (maxScrollTop <= 0) return;
       event.preventDefault();
+      event.stopPropagation();
       const [, fixedDeltaY] = getWheelDelta({
         event: event as WheelEvent,
       });
-      scrollHandler(fixedDeltaY);
+      setCellScrollTop((prev) => clampScrollTop(prev + fixedDeltaY));
     },
-    [scrollEnable, scrollHandler]
+    [scrollEnable, maxScrollTop, setCellScrollTop, clampScrollTop]
   );
-
-  const placeholderElements: ReactNode[] = useMemo(() => {
-    let h = 0;
-    let key = 0;
-    const res = [];
-
-    while (h < scrollHeight) {
-      const curH = Math.min(5000000, scrollHeight - h);
-      res.push(<div key={key++} style={{ width: 0, height: curH }} />);
-      h += curH;
-    }
-    return res;
-  }, [scrollHeight]);
 
   useEventListener('wheel', onWheel, containerRef.current, false);
 
+  const handleThumbPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const target = e.currentTarget;
+    target.setPointerCapture(e.pointerId);
+    setDragging(true);
+    dragStateRef.current = {
+      startY: e.clientY,
+      startScrollTop: scrollTop,
+    };
+  };
+
+  const handleThumbPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || maxThumbTop <= 0 || maxScrollTop <= 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const deltaY = e.clientY - drag.startY;
+    const scrollDelta = (deltaY / maxThumbTop) * maxScrollTop;
+    setCellScrollTop(clampScrollTop(drag.startScrollTop + scrollDelta));
+  };
+
+  const handleThumbPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragStateRef.current) return;
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragStateRef.current = null;
+    setDragging(false);
+  };
+
+  const handleTrackMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!trackRef.current || maxThumbTop <= 0 || maxScrollTop <= 0) return;
+    const rect = trackRef.current.getBoundingClientRect();
+    const clickY = e.clientY - rect.top - thumbHeight / 2;
+    const ratio = Math.max(0, Math.min(1, clickY / maxThumbTop));
+    setCellScrollTop(clampScrollTop(ratio * maxScrollTop));
+  };
+
+  if (maxScrollTop <= 0 || trackHeight <= 0) return null;
+
   return (
     <div
-      ref={verticalScrollRef}
-      className="scrollbar scrollbar-thumb-rounded-sm scrollbar-w-2 absolute w-[10px] cursor-pointer overflow-x-hidden overflow-y-scroll opacity-0 will-change-transform"
+      ref={trackRef}
+      data-t-grid-scrollbar="cell"
+      className="click-outside-ignore absolute z-20 w-[12px] cursor-pointer select-none"
       style={{
         ...style,
-        height: containerHeight - cellScrollBarPaddingY * 2,
+        height: trackHeight,
       }}
-      onScroll={onScroll}
+      onMouseDown={handleTrackMouseDown}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
     >
-      <div className="flex shrink-0 flex-col">{placeholderElements}</div>
+      <div
+        role="scrollbar"
+        aria-orientation="vertical"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(maxScrollTop)}
+        aria-valuenow={Math.round(scrollTop)}
+        tabIndex={-1}
+        onPointerDown={handleThumbPointerDown}
+        onPointerMove={handleThumbPointerMove}
+        onPointerUp={handleThumbPointerUp}
+        onPointerCancel={handleThumbPointerUp}
+        onMouseDown={(e) => e.stopPropagation()}
+        style={{
+          height: thumbHeight,
+          transform: `translateY(${thumbTop}px)`,
+        }}
+        className={
+          dragging
+            ? 'mx-auto w-[6px] rounded-full bg-zinc-600 transition-colors'
+            : 'mx-auto w-[5px] rounded-full bg-zinc-400/80 transition-[width,background-color] hover:w-[6px] hover:bg-zinc-500'
+        }
+      />
     </div>
   );
 };

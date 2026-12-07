@@ -206,6 +206,7 @@ export interface IGridRef {
   }>;
   getLinearRowAt: (linearIndex: number) => ILinearRow;
   getColumnHeaderBounds: (colIndex: number) => IRectangle | null;
+  getRowHeadWidth: () => number;
   getContentBottomY: () => number;
 }
 
@@ -400,6 +401,7 @@ const GridBase: ForwardRefRenderFunction<IGridRef, IGridProps> = (props, forward
         height: coordInstance.rowInitSize,
       };
     },
+    getRowHeadWidth: () => coordInstance.columnInitSize,
     getContentBottomY: () => {
       const { scrollTop } = latestScrollRef.current;
       if (rowCount <= 0) return coordInstance.rowInitSize;

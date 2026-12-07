@@ -627,7 +627,7 @@ export const drawActiveCell = (ctx: CanvasRenderingContext2D, props: ILayoutDraw
   const { scrollTop, scrollLeft } = scrollState;
   const { width, height, columnIndex, rowIndex: activeRowIndex } = activeCellBound;
   const { rowIndex: hoverLinearRowIndex, columnIndex: hoverColumnIndex } = mouseState;
-  const { cellBg, cellLineColorActived, fontSizeSM, fontFamily, scrollBarBg } = theme;
+  const { cellBg, cellLineColorActived, fontSizeSM, fontFamily } = theme;
   const {
     freezeColumnCount,
     freezeRegionWidth,
@@ -669,29 +669,11 @@ export const drawActiveCell = (ctx: CanvasRenderingContext2D, props: ILayoutDraw
   });
 
   const cellScrollState = getCellScrollState(activeCellBound);
-  const { scrollBarHeight, scrollBarScrollTop, contentScrollTop } = cellScrollState;
+  const { contentScrollTop } = cellScrollState;
 
   if (!isEditing) {
     ctx.save();
     ctx.beginPath();
-
-    if (activeCellBound.scrollEnable) {
-      ctx.translate(0, scrollBarScrollTop);
-
-      drawRect(ctx, {
-        x: x + width - cellScrollBarWidth - cellScrollBarPaddingX,
-        y: y + cellScrollBarPaddingY,
-        width: cellScrollBarWidth,
-        height: scrollBarHeight,
-        fill: scrollBarBg,
-        radius: cellScrollBarWidth / 2,
-      });
-
-      ctx.restore();
-      ctx.save();
-      ctx.beginPath();
-    }
-
     ctx.rect(x + 1, y + 1, Math.max(0, width - 1), Math.max(0, height - 1));
     ctx.clip();
 
