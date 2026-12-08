@@ -401,10 +401,32 @@ function CanvasWorkBannerOverlay({
   const donePercent = taskCount > 0 ? Math.round((doneCount / taskCount) * 100) : 0;
 
   const isMerged = layout === 'merged';
-  const isSingleRowMerged = isMerged && height < 64;
+  const hasCapsules = capsules.length > 0;
+  const isSingleRowMerged = isMerged && height < 54 && !hasCapsules;
+  const maxTitleLines = height < 70 ? 1 : height < 100 ? 2 : 3;
+  const titleAvailWidth = Math.max(
+    40,
+    (width ?? 220) -
+      16 -
+      20 -
+      4 -
+      (hasCapsules ? 44 : 66) -
+      (work.publishStatus !== 'unpublished' ? 8 : 0),
+  );
+  const estimatedTitleLines = isSingleRowMerged
+    ? 1
+    : estimateWrappedLines(work.name, titleAvailWidth, maxTitleLines, true);
+  const estimatedTitleHeight = estimatedTitleLines * 19;
+  const availableForResources = height - 10 - estimatedTitleHeight - 4;
+  const maxVisibleCapsules = Math.max(1, Math.min(6, Math.floor((availableForResources + 1) / 20)));
+  const estimatedContentHeight = isSingleRowMerged
+    ? 36
+    : 10 +
+      estimatedTitleHeight +
+      (hasCapsules ? 4 + Math.min(capsules.length, maxVisibleCapsules) * 20 : 0);
   const stickyOffset = isMerged
     ? top < 0
-      ? Math.min(-top, Math.max(0, height - (isSingleRowMerged ? 36 : 68)))
+      ? Math.min(-top, Math.max(0, height - estimatedContentHeight))
       : 0
     : 0;
 
@@ -728,13 +750,13 @@ function CanvasWorkBannerOverlay({
           style={stickyOffset > 0 ? { transform: `translateY(${stickyOffset}px)` } : undefined}
           className={cn(
             isSingleRowMerged
-              ? 'flex h-full items-center gap-1.5 px-2'
-              : 'flex flex-col gap-1.5 px-2 py-2',
+              ? 'flex h-full items-center gap-1 px-2'
+              : 'flex flex-col gap-1 px-2 py-[5px]',
           )}
         >
           <div
             className={cn(
-              'flex min-w-0 gap-1.5',
+              'flex min-w-0 gap-1',
               isSingleRowMerged ? 'flex-1 items-center' : 'w-full items-start',
             )}
           >
@@ -749,39 +771,55 @@ function CanvasWorkBannerOverlay({
                 title={`${work.name}（双击重命名）`}
                 className={cn(
                   'min-w-0 flex-1 text-left text-[13px] font-medium leading-[19px] text-zinc-900 hover:text-zinc-600 cursor-text',
-                  isSingleRowMerged ? 'truncate' : 'line-clamp-3 break-words',
+                  isSingleRowMerged || maxTitleLines === 1
+                    ? 'truncate'
+                    : maxTitleLines === 2
+                      ? 'line-clamp-2 break-words'
+                      : 'line-clamp-3 break-words',
                 )}
               >
                 {work.name}
               </button>
             )}
+
+            <div className="flex shrink-0 items-center gap-0.5">
+              <span data-testid={`work-progress-${work.id}`} className="sr-only">
+                {progressText}
+              </span>
+              {publishDot}
+
+              {!hasCapsules && (
+                <WorkAttachmentSlots
+                  worksheetId={worksheetId}
+                  worksheetName={worksheetName}
+                  workId={work.id}
+                  workName={work.name}
+                  capsules={capsules}
+                  compact
+                  iconOnly
+                />
+              )}
+
+              {addSegmentBtn}
+              {menuTriggerBtn}
+            </div>
           </div>
 
-          <div
-            className={cn(
-              'flex items-center',
-              isSingleRowMerged ? 'shrink-0 gap-0.5' : 'flex-wrap gap-1 pl-[26px]',
-            )}
-          >
-            <span data-testid={`work-progress-${work.id}`} className="sr-only">
-              {progressText}
-            </span>
-            {publishDot}
-
+          {hasCapsules && (
             <WorkAttachmentSlots
               worksheetId={worksheetId}
               worksheetName={worksheetName}
               workId={work.id}
               workName={work.name}
               capsules={capsules}
+              variant="stacked"
               compact
               iconOnly
+              maxVisible={maxVisibleCapsules}
             />
+          )}
 
-            {addSegmentBtn}
-            {menuTriggerBtn}
-            {modals}
-          </div>
+          {modals}
         </div>
       </div>
     );
@@ -3064,16 +3102,32 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     [visualActiveTasks, columnDefs, onPatchTask],
   );
 
-  // 根据文本列（含横向合并的单行独立作品标题）内容长度自动计算动态行高（1行=36px，2行=54px，3行=72px）
+  // 根据文本列（含横向合并的单行独立作品标题）内容长度及单任务作品资源自动计算动态行高（1行=36px，2行=58px，3行=80px）
   const { customRowHeights, customRowHeightsKey } = useMemo(() => {
     const heights: Record<number, number> = {};
     const parts: string[] = [];
     const col0Width = columnDefs[0]?.width ?? 220;
     const col1Width = columnDefs[1]?.width ?? 320;
+    const workTaskCounts = new Map<string, number>();
+    if (hasWorkColumn) {
+      for (const t of visualActiveTasks) {
+        if (t?.workId) {
+          workTaskCounts.set(t.workId, (workTaskCounts.get(t.workId) ?? 0) + 1);
+        }
+      }
+    }
     for (let r = 0; r < visualActiveTasks.length; r++) {
       const task = visualActiveTasks[r];
       if (!task) continue;
       let maxLines = 1;
+      if (
+        hasWorkColumn &&
+        task.workId &&
+        workTaskCounts.get(task.workId) === 1 &&
+        (artifactSummary.workCapsules[task.workId]?.length ?? 0) > 0
+      ) {
+        maxLines = 2;
+      }
       for (const col of columnDefs) {
         if (!col.isTextCell) continue;
         let text = '';
@@ -3104,7 +3158,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
       }
     }
     return { customRowHeights: heights, customRowHeightsKey: parts.join(',') };
-  }, [visualActiveTasks, columnDefs, hasWorkColumn]);
+  }, [visualActiveTasks, columnDefs, hasWorkColumn, artifactSummary.workCapsules]);
 
   // 同步 groupPoints / scroll / 列宽 / 动态行高变化时重绘浮层坐标（useLayoutEffect 确保与子组件 Grid 同帧对齐）
   const columnWidthsKey = columnDefs.map((c) => `${c.id}:${c.width}`).join(',');

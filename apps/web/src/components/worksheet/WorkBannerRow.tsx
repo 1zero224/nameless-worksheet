@@ -53,6 +53,8 @@ export function WorkAttachmentSlots({
   capsules = [],
   compact = false,
   iconOnly = false,
+  variant = 'inline',
+  maxVisible = 3,
 }: {
   worksheetId: string;
   worksheetName?: string;
@@ -61,6 +63,8 @@ export function WorkAttachmentSlots({
   capsules?: WorkCapsuleSummary[];
   compact?: boolean;
   iconOnly?: boolean;
+  variant?: 'inline' | 'stacked';
+  maxVisible?: number;
 }) {
   // 整个作品槽位共用唯一一个 Popover，切换不同资源胶囊时直接切换锚点与焦点资源，杜绝双 Popover 互相关闭闪退
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -71,7 +75,8 @@ export function WorkAttachmentSlots({
   const [attachFileTarget, setAttachFileTarget] = useState<ArtifactDetail | null>(null);
   const [previewTarget, setPreviewTarget] = useState<FilePreviewTarget | null>(null);
 
-  const visibleCapsules = capsules.slice(0, 3);
+  const isStacked = variant === 'stacked';
+  const visibleCapsules = capsules.slice(0, Math.max(1, maxVisible));
   const overflowCount = Math.max(0, capsules.length - visibleCapsules.length);
 
   const handleToggleSlot = (key: string, el: HTMLButtonElement, focusArtifactId?: string) => {
@@ -87,18 +92,172 @@ export function WorkAttachmentSlots({
     );
   };
 
+  const renderCapsule = (cap: WorkCapsuleSummary) => {
+    // 含 R2 文件的作品胶囊一律弹浮层防大文件误触下载；仅无 R2 且无提取码的单网盘胶囊直跳
+    const directUrl = !cap.hasR2File && isSafeExternalUrl(cap.directUrl) ? cap.directUrl : null;
+    if (directUrl) {
+      return (
+        <a
+          href={directUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid={`work-capsule-direct-${cap.artifactId}`}
+          onClick={(e) => e.stopPropagation()}
+          title={`${cap.name}${cap.latestVersionNumber ? ` (v${cap.latestVersionNumber})` : ''} — 点击直接打开链接`}
+          className={cn(
+            'items-center gap-1 rounded-[2px] text-[11px] font-medium text-zinc-700 transition-colors',
+            isStacked
+              ? 'flex h-[19px] min-w-0 flex-1 px-1 hover:bg-black/[0.06] hover:text-zinc-950'
+              : compact
+                ? 'inline-flex h-5 px-1 hover:bg-black/[0.06] hover:text-zinc-950'
+                : 'inline-flex h-6 px-1.5 hover:bg-indigo-950/[0.06] hover:text-indigo-800',
+          )}
+        >
+          {cap.directIsFolder ? (
+            <Folder className="h-3 w-3 shrink-0 text-amber-600" />
+          ) : (
+            <Link2 className="h-3 w-3 shrink-0 text-zinc-500" />
+          )}
+          <span
+            className={cn(
+              'truncate',
+              isStacked ? 'min-w-0 flex-1 text-left' : compact ? 'max-w-[180px]' : 'max-w-[200px]',
+            )}
+          >
+            {cap.name}
+          </span>
+        </a>
+      );
+    }
+
+    const isActive = openTarget?.key === cap.artifactId;
+    return (
+      <button
+        type="button"
+        data-work-slot-trigger={cap.artifactId}
+        data-testid={`work-capsule-popover-${cap.artifactId}`}
+        aria-expanded={isActive}
+        onClick={(e) => {
+          e.stopPropagation();
+          handleToggleSlot(cap.artifactId, e.currentTarget, cap.artifactId);
+        }}
+        title={`${cap.name}${cap.latestVersionNumber ? ` (v${cap.latestVersionNumber})` : ''} — 点击查看文件与多网盘`}
+        className={cn(
+          'items-center gap-1 rounded-[2px] text-[11px] font-medium transition-colors cursor-pointer',
+          isStacked
+            ? 'flex h-[19px] min-w-0 flex-1 px-1'
+            : compact
+              ? 'inline-flex h-5 px-1'
+              : 'inline-flex h-6 px-1.5',
+          isActive
+            ? compact || isStacked
+              ? 'bg-black/[0.08] text-zinc-950'
+              : 'bg-indigo-950/[0.08] text-indigo-900'
+            : compact || isStacked
+              ? 'text-zinc-700 hover:bg-black/[0.06] hover:text-zinc-950'
+              : 'text-zinc-700 hover:bg-indigo-950/[0.06] hover:text-indigo-800',
+        )}
+      >
+        {cap.hasR2File ? (
+          <FileDown className="h-3 w-3 shrink-0 text-emerald-600" />
+        ) : cap.hasExtractCode ? (
+          <KeyRound className="h-3 w-3 shrink-0 text-amber-600" />
+        ) : (
+          <Link2 className="h-3 w-3 shrink-0 text-zinc-500" />
+        )}
+        <span
+          className={cn(
+            'truncate',
+            isStacked ? 'min-w-0 flex-1 text-left' : compact ? 'max-w-[180px]' : 'max-w-[200px]',
+          )}
+        >
+          {cap.name}
+        </span>
+        {cap.locationCount > 1 && (
+          <span className="shrink-0 text-[10px] text-zinc-400 tabular-nums">
+            {cap.locationCount}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  const showOverflowBadge = overflowCount > 0;
+  const isCompactIconOnly = (compact || isStacked) && iconOnly && !showOverflowBadge;
+
+  const manageButton = (
+    <button
+      type="button"
+      data-work-slot-trigger="manage"
+      data-testid={`work-add-attachment-${workId}`}
+      aria-label={`作品 ${workName} 共用资源`}
+      aria-expanded={openTarget?.key === 'manage'}
+      title={
+        showOverflowBadge
+          ? `还有 ${overflowCount} 个资源，点击查看全部或管理`
+          : '管理或添加作品共用资源'
+      }
+      onClick={(e) => {
+        e.stopPropagation();
+        handleToggleSlot('manage', e.currentTarget);
+      }}
+      className={cn(
+        'inline-flex shrink-0 items-center gap-1 rounded-[2px] text-[11px] font-medium transition-colors cursor-pointer',
+        compact || isStacked
+          ? cn(
+              isStacked ? 'h-[19px]' : 'h-5',
+              isCompactIconOnly ? 'w-5 justify-center px-0' : 'px-1',
+              openTarget?.key === 'manage'
+                ? 'bg-black/[0.08] text-zinc-950'
+                : showOverflowBadge
+                  ? 'text-zinc-600 hover:bg-black/[0.06] hover:text-zinc-950'
+                  : 'text-zinc-500 hover:bg-black/[0.06] hover:text-zinc-900',
+            )
+          : cn(
+              'h-6 px-1.5 hover:bg-indigo-950/[0.06] hover:text-indigo-950',
+              openTarget?.key === 'manage'
+                ? 'bg-indigo-950/[0.08] text-indigo-950'
+                : 'text-indigo-700/80',
+            ),
+      )}
+    >
+      <Paperclip className="h-3 w-3 shrink-0" />
+      {showOverflowBadge ? (
+        <span className="tabular-nums">+{overflowCount}</span>
+      ) : (
+        !iconOnly && <span className="hidden sm:inline">附件</span>
+      )}
+    </button>
+  );
+
   return (
     <div
       ref={containerRef}
-      className={cn('flex items-center gap-0.5', compact ? 'flex-wrap' : 'shrink-0')}
+      className={cn(
+        isStacked
+          ? 'flex w-full min-w-0 flex-col gap-[1px]'
+          : cn('flex items-center gap-0.5', compact ? 'flex-wrap' : 'shrink-0'),
+      )}
       data-testid="work-attachment-slots"
       data-work-attachment-slots={workId}
     >
-      {visibleCapsules.map((cap, idx) => {
-        // 含 R2 文件的作品胶囊一律弹浮层防大文件误触下载；仅无 R2 且无提取码的单网盘胶囊直跳
-        const directUrl = !cap.hasR2File && isSafeExternalUrl(cap.directUrl) ? cap.directUrl : null;
-        if (directUrl) {
-          return (
+      {isStacked ? (
+        visibleCapsules.length > 0 ? (
+          visibleCapsules.map((cap, idx) => {
+            const isLast = idx === visibleCapsules.length - 1;
+            return (
+              <div key={cap.artifactId} className="flex w-full min-w-0 items-center gap-0.5">
+                {renderCapsule(cap)}
+                {isLast && manageButton}
+              </div>
+            );
+          })
+        ) : (
+          <div className="flex w-full min-w-0 items-center">{manageButton}</div>
+        )
+      ) : (
+        <>
+          {visibleCapsules.map((cap, idx) => (
             <span key={cap.artifactId} className="inline-flex items-center">
               {idx > 0 && (
                 <span
@@ -108,121 +267,12 @@ export function WorkAttachmentSlots({
                   ·
                 </span>
               )}
-              <a
-                href={directUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid={`work-capsule-direct-${cap.artifactId}`}
-                onClick={(e) => e.stopPropagation()}
-                title={`${cap.name}${cap.latestVersionNumber ? ` (v${cap.latestVersionNumber})` : ''} — 点击直接打开链接`}
-                className={cn(
-                  'inline-flex items-center gap-1 rounded-[2px] px-1 text-[11px] font-medium text-zinc-700 transition-colors',
-                  compact
-                    ? 'h-5 hover:bg-black/[0.06] hover:text-zinc-950'
-                    : 'h-6 px-1.5 hover:bg-indigo-950/[0.06] hover:text-indigo-800',
-                )}
-              >
-                {cap.directIsFolder ? (
-                  <Folder className="h-3 w-3 shrink-0 text-amber-600" />
-                ) : (
-                  <Link2 className="h-3 w-3 shrink-0 text-zinc-500" />
-                )}
-                <span className={cn('truncate', compact ? 'max-w-[76px]' : 'max-w-[96px]')}>
-                  {cap.name}
-                </span>
-              </a>
+              {renderCapsule(cap)}
             </span>
-          );
-        }
-
-        const isActive = openTarget?.key === cap.artifactId;
-        return (
-          <span key={cap.artifactId} className="inline-flex items-center">
-            {idx > 0 && (
-              <span
-                aria-hidden="true"
-                className={cn('mx-1', compact ? 'text-zinc-300' : 'text-indigo-300/80')}
-              >
-                ·
-              </span>
-            )}
-            <button
-              type="button"
-              data-work-slot-trigger={cap.artifactId}
-              data-testid={`work-capsule-popover-${cap.artifactId}`}
-              aria-expanded={isActive}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleToggleSlot(cap.artifactId, e.currentTarget, cap.artifactId);
-              }}
-              title={`${cap.name}${cap.latestVersionNumber ? ` (v${cap.latestVersionNumber})` : ''} — 点击查看文件与多网盘`}
-              className={cn(
-                'inline-flex items-center gap-1 rounded-[2px] text-[11px] font-medium transition-colors cursor-pointer',
-                compact ? 'h-5 px-1' : 'h-6 px-1.5',
-                isActive
-                  ? compact
-                    ? 'bg-black/[0.08] text-zinc-950'
-                    : 'bg-indigo-950/[0.08] text-indigo-900'
-                  : compact
-                    ? 'text-zinc-700 hover:bg-black/[0.06] hover:text-zinc-950'
-                    : 'text-zinc-700 hover:bg-indigo-950/[0.06] hover:text-indigo-800',
-              )}
-            >
-              {cap.hasR2File ? (
-                <FileDown className="h-3 w-3 shrink-0 text-emerald-600" />
-              ) : cap.hasExtractCode ? (
-                <KeyRound className="h-3 w-3 shrink-0 text-amber-600" />
-              ) : (
-                <Link2 className="h-3 w-3 shrink-0 text-zinc-500" />
-              )}
-              <span className={cn('truncate', compact ? 'max-w-[76px]' : 'max-w-[96px]')}>
-                {cap.name}
-              </span>
-              {cap.locationCount > 1 && (
-                <span className="text-[10px] text-zinc-400 tabular-nums">{cap.locationCount}</span>
-              )}
-            </button>
-          </span>
-        );
-      })}
-
-      <button
-        type="button"
-        data-work-slot-trigger="manage"
-        data-testid={`work-add-attachment-${workId}`}
-        aria-label={`作品 ${workName} 共用资源`}
-        aria-expanded={openTarget?.key === 'manage'}
-        title="管理或添加作品共用资源"
-        onClick={(e) => {
-          e.stopPropagation();
-          handleToggleSlot('manage', e.currentTarget);
-        }}
-        className={cn(
-          'inline-flex items-center gap-1 rounded-[2px] text-[11px] font-medium transition-colors cursor-pointer',
-          compact
-            ? cn(
-                'h-5',
-                iconOnly ? 'w-5 justify-center px-0' : 'px-1',
-                openTarget?.key === 'manage'
-                  ? 'bg-black/[0.08] text-zinc-950'
-                  : 'text-zinc-500 hover:bg-black/[0.06] hover:text-zinc-900',
-              )
-            : cn(
-                'h-6 px-1.5 hover:bg-indigo-950/[0.06] hover:text-indigo-950',
-                openTarget?.key === 'manage'
-                  ? 'bg-indigo-950/[0.08] text-indigo-950'
-                  : 'text-indigo-700/80',
-              ),
-        )}
-      >
-        <Paperclip className="h-3 w-3" />
-        {!iconOnly &&
-          (overflowCount > 0 ? (
-            <span className="tabular-nums">+{overflowCount}</span>
-          ) : (
-            <span className="hidden sm:inline">附件</span>
           ))}
-      </button>
+          {manageButton}
+        </>
+      )}
 
       {openTarget && (
         <Popover

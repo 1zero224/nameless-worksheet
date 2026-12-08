@@ -161,46 +161,40 @@ export function ArtifactQuickPopoverContent({
 
   return (
     <div data-testid="artifact-quick-popover" className="space-y-2.5">
-      <div className="flex items-start justify-between gap-2 border-b border-black/[0.06] pb-2">
-        <div className="min-w-0">
-          <div className="text-xs font-semibold text-zinc-950">
+      <div className="border-b border-black/[0.06] pb-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0 truncate text-xs font-semibold text-zinc-950">
             {target.kind === 'work' ? '作品共用资源' : `${target.stageColumnName} · 工序资源`}
           </div>
-          <div className="mt-0.5 truncate text-[11px] text-zinc-500">
-            {target.kind === 'work' ? target.workName : target.taskTitle}
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {target.kind === 'stage' && onShare && (
+          <div className="flex shrink-0 items-center gap-0.5">
+            {target.kind === 'stage' && onShare && (
+              <button
+                type="button"
+                data-testid="quick-popover-share-btn"
+                aria-label={`分享 ${target.stageColumnName} 工序`}
+                title="复制本工序进度与资源卡片直达链接"
+                onClick={onShare}
+                className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-black/[0.05] hover:text-zinc-900 cursor-pointer"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button
               type="button"
-              data-testid="quick-popover-share-btn"
-              aria-label={`分享 ${target.stageColumnName} 工序`}
-              title="复制本工序进度与资源卡片直达链接"
-              onClick={onShare}
-              className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-black/[0.05] hover:text-zinc-900 cursor-pointer"
+              aria-label="关闭资源浮层"
+              data-testid="quick-popover-close-btn"
+              onClick={onClose}
+              className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-black/[0.05] hover:text-zinc-800 cursor-pointer"
             >
-              <Share2 className="h-3.5 w-3.5" />
+              <X className="h-3.5 w-3.5" />
             </button>
-          )}
-          <button
-            type="button"
-            data-testid="quick-popover-add-btn"
-            onClick={handleOpenCreate}
-            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[2px] bg-zinc-900 px-2 text-[11px] font-medium text-white hover:bg-zinc-800 cursor-pointer"
-          >
-            <Plus className="h-3 w-3" />
-            添加
-          </button>
-          <button
-            type="button"
-            aria-label="关闭资源浮层"
-            data-testid="quick-popover-close-btn"
-            onClick={onClose}
-            className="flex h-6 w-6 items-center justify-center rounded-[2px] text-zinc-400 hover:bg-black/[0.05] hover:text-zinc-800 cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+          </div>
+        </div>
+        <div
+          className="mt-0.5 truncate text-[11px] text-zinc-500"
+          title={target.kind === 'work' ? target.workName : target.taskTitle}
+        >
+          {target.kind === 'work' ? target.workName : target.taskTitle}
         </div>
       </div>
 
@@ -208,7 +202,7 @@ export function ArtifactQuickPopoverContent({
         <div className="py-5 text-center text-xs text-zinc-400">正在加载资源…</div>
       ) : artifacts.length === 0 ? (
         <div className="px-3 py-4 text-center text-xs text-zinc-400">
-          暂无资源，点击右上角「添加」上传文件或粘贴网盘链接
+          暂无资源，点击下方「添加资源」上传文件或粘贴网盘链接
         </div>
       ) : (
         <div className="no-scrollbar max-h-[300px] divide-y divide-black/[0.06] overflow-y-auto">
@@ -317,21 +311,30 @@ export function ArtifactQuickPopoverContent({
         </div>
       )}
 
-      {target.kind === 'stage' && onOpenTaskDetail && (
-        <div className="flex justify-end border-t border-black/[0.06] pt-1.5">
+      <div className="flex items-center justify-between gap-2 border-t border-black/[0.06] pt-2">
+        <button
+          type="button"
+          data-testid="quick-popover-add-btn"
+          onClick={handleOpenCreate}
+          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-zinc-100/90 px-2.5 text-[11px] font-medium text-zinc-800 transition-colors hover:bg-zinc-200/80 hover:text-zinc-950 cursor-pointer"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          添加资源
+        </button>
+        {target.kind === 'stage' && onOpenTaskDetail && (
           <button
             type="button"
             onClick={() => {
               onClose();
               onOpenTaskDetail(target.taskId);
             }}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-zinc-500 transition-colors hover:bg-black/[0.04] hover:text-zinc-900 cursor-pointer"
+            className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-zinc-500 transition-colors hover:bg-black/[0.04] hover:text-zinc-900 cursor-pointer"
           >
             <PanelRightOpen className="h-3 w-3" />
             在详情侧栏管理全部
           </button>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

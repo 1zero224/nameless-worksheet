@@ -154,7 +154,9 @@ function SortableTopWorksheetTab({
           isActive ? 'font-semibold text-zinc-950' : 'text-zinc-500 group-hover:text-zinc-950',
         )}
       >
-        <span className="max-w-[132px] truncate">{ws.name}</span>
+        <span data-tab-label className="max-w-[132px] truncate">
+          {ws.name}
+        </span>
       </NavLink>
 
       {/* 固定占位渐显操作按钮，悬停不挤压相邻标签 */}
@@ -242,11 +244,13 @@ export function AppShell() {
       setIndicator((prev) => (prev.ready ? { ...prev, ready: false } : prev));
       return;
     }
+    const labelEl = activeEl.querySelector<HTMLElement>('[data-tab-label]');
+    const targetEl = labelEl ?? activeEl;
     const navRect = nav.getBoundingClientRect();
-    const elRect = activeEl.getBoundingClientRect();
-    const inset = 8;
-    const nextLeft = elRect.left - navRect.left + nav.scrollLeft + inset;
-    const nextWidth = Math.max(0, elRect.width - inset * 2);
+    const targetRect = targetEl.getBoundingClientRect();
+    const inset = labelEl ? 0 : 8;
+    const nextLeft = targetRect.left - navRect.left + nav.scrollLeft + inset;
+    const nextWidth = Math.max(0, targetRect.width - inset * 2);
     setIndicator((prev) =>
       prev.ready && Math.abs(prev.left - nextLeft) < 0.5 && Math.abs(prev.width - nextWidth) < 0.5
         ? prev
