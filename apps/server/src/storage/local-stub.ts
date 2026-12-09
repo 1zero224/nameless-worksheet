@@ -461,6 +461,18 @@ export class LocalStubStorageDriver implements StorageDriver {
     }
   }
 
+  async getObjectBuffer(key: string, maxBytes = 20 * 1024 * 1024): Promise<Buffer | null> {
+    const obj = this.#objects.get(key);
+    if (!obj) return null;
+    try {
+      const st = await stat(obj.filePath);
+      if (st.size > maxBytes) return null;
+      return await readFile(obj.filePath);
+    } catch {
+      return null;
+    }
+  }
+
   async signGetObject(params: {
     key: string;
     expiresInSec: number;

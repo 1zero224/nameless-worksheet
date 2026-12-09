@@ -27,12 +27,14 @@ import { registerStageRoutes } from './modules/stages.js';
 import { registerTaskRoutes } from './modules/tasks.js';
 import { registerUploadRoutes } from './modules/uploads.js';
 import { registerUserRoutes } from './modules/users.js';
+import { registerWorkloadRoutes } from './modules/workload.js';
 import { registerWorksheetRoutes } from './modules/worksheets.js';
 import { type EventBus, InProcessEventBus } from './realtime/bus.js';
 import { RealtimeHub } from './realtime/hub.js';
 import { registerRealtimeRoute } from './realtime/route.js';
 import { createDefaultScopeRegistry } from './realtime/scopes.js';
 import { createStorageDriver, type StorageDriver } from './storage/index.js';
+import { WorkloadEngine } from './workload/engine.js';
 
 export function scrubTokenUrl(url: string): string {
   return url
@@ -61,6 +63,7 @@ export interface AppContext {
   bus: EventBus;
   realtime: RealtimeHub;
   storage: StorageDriver;
+  workloadEngine: WorkloadEngine;
   getRegisteredRoutes: () => RegisteredApiRoute[];
 }
 
@@ -165,6 +168,9 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
 
   const { getRegisteredRoutes } = registerAuthzPlugin(app, db, config);
 
+  const workloadEngine = new WorkloadEngine({ db, storage, config, logger: app.log });
+  workloadEngine.subscribeToBus(bus);
+
   registerHealthRoutes(app, db);
   registerAccountRoutes(app, { db, config, bus, realtime, lockout, enableRateLimit });
   registerInviteRoutes(app, { db, config, bus, enableRateLimit });
@@ -179,6 +185,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
   registerFileAccessRoutes(app, { db, config, storage });
   registerChangeLogRoutes(app, { db });
   registerBoardRoutes(app, { db });
+  registerWorkloadRoutes(app, { workloadEngine });
   registerSearchRoutes(app, { db });
   registerDiagRoutes(app, { db, bus });
   registerRealtimeRoute(app, { db, config, realtime });
@@ -212,6 +219,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
   }
 
   app.addHook('onClose', async () => {
+    workloadEngine.close();
+    await workloadEngine.flush();
     realtime.closeAll();
     if (jobsHandle) {
       await jobsHandle.stop();
@@ -231,6 +240,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     bus,
     realtime,
     storage,
+    workloadEngine,
     getRegisteredRoutes,
   });
 

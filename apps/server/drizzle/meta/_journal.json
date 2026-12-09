@@ -50,6 +50,13 @@
       "when": 1796110531689,
       "tag": "0006_work_na_stages",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796830244394,
+      "tag": "0007_workload_snapshots",
+      "breakpoints": true
     }
   ]
 }

@@ -1,4 +1,9 @@
-import type { Assignee, SystemColumnsConfig } from '@nw/shared';
+import type {
+  Assignee,
+  SystemColumnsConfig,
+  WorkloadCategory,
+  WorkloadSnapshotStatus,
+} from '@nw/shared';
 import { isNotNull, isNull, sql } from 'drizzle-orm';
 import {
   bigint,
@@ -654,5 +659,38 @@ export const uploadSessions = pgTable(
       .on(t.projectId, t.createdBy, t.fingerprintSha256, t.sizeBytes)
       .where(sql`${t.status} = 'uploading' AND ${isNotNull(t.fingerprintSha256)}`),
     index('upload_sessions_cleanup_idx').on(t.status, t.expiresAt).where(isNull(t.cleanedUpAt)),
+  ],
+);
+
+// ---- 工作量统计快照表 ----
+
+export const taskWorkloadSnapshots = pgTable(
+  'task_workload_snapshots',
+  {
+    taskId: uuid('task_id')
+      .primaryKey()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id),
+    worksheetId: uuid('worksheet_id')
+      .notNull()
+      .references(() => worksheets.id),
+    category: text('category').$type<WorkloadCategory>().notNull(),
+    status: text('status').$type<WorkloadSnapshotStatus>().notNull(),
+    durationSec: integer('duration_sec').notNull().default(0),
+    cnChars: integer('cn_chars').notNull().default(0),
+    jpChars: integer('jp_chars').notNull().default(0),
+    pageCount: integer('page_count').notNull().default(0),
+    evidence: jsonb('evidence').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    aiReasons: jsonb('ai_reasons').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    missingReasons: jsonb('missing_reasons').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    manualOverride: boolean('manual_override').notNull().default(false),
+    computedAt: ts('computed_at').notNull().defaultNow(),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [
+    index('task_workload_snapshots_project_cat_idx').on(t.projectId, t.category),
+    index('task_workload_snapshots_project_status_idx').on(t.projectId, t.status),
   ],
 );

@@ -51,6 +51,12 @@ const schema = z
     R2_DOWNLOAD_SIGN_TTL_SEC: intFromEnv(600, 1),
     UPLOAD_SESSION_TTL_HOURS: intFromEnv(24, 1),
     UPLOAD_CLEANUP_GRACE_HOURS: intFromEnv(2, 0),
+
+    // 工作量自动统计（可选 AI 语义兜底与外部链接时长抓取）
+    WORKLOAD_AI_API_KEY: optionalNonEmpty,
+    GEMINI_API_KEY: optionalNonEmpty,
+    WORKLOAD_AI_MODEL: z.string().default('gemini-2.5-flash'),
+    WORKLOAD_FETCH_EXTERNAL: z.string().optional(),
   })
   .transform((e) => {
     const appOrigin = (
@@ -125,6 +131,13 @@ const schema = z
       r2DownloadSignTtlSec: e.R2_DOWNLOAD_SIGN_TTL_SEC,
       uploadSessionTtlHours: e.UPLOAD_SESSION_TTL_HOURS,
       uploadCleanupGraceHours: e.UPLOAD_CLEANUP_GRACE_HOURS,
+
+      workloadAiApiKey: e.WORKLOAD_AI_API_KEY ?? e.GEMINI_API_KEY,
+      workloadAiModel: e.WORKLOAD_AI_MODEL,
+      workloadFetchExternal:
+        e.WORKLOAD_FETCH_EXTERNAL !== undefined
+          ? e.WORKLOAD_FETCH_EXTERNAL === 'true'
+          : e.NODE_ENV !== 'test',
     };
   });
 

@@ -229,6 +229,30 @@ export class R2StorageDriver implements StorageDriver {
     }
   }
 
+  async getObjectBuffer(key: string, maxBytes = 20 * 1024 * 1024): Promise<Buffer | null> {
+    try {
+      const head = await this.headObject(key);
+      if (!head || head.contentLength > maxBytes) {
+        return null;
+      }
+      const res = await this.#client.send(
+        new GetObjectCommand({
+          Bucket: this.#bucket,
+          Key: key,
+        }),
+      );
+      if (!res.Body) return null;
+      const bytes = await res.Body.transformToByteArray();
+      if (bytes.byteLength > maxBytes) return null;
+      return Buffer.from(bytes);
+    } catch (err) {
+      if (isNotFoundError(err)) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
   async signGetObject(params: {
     key: string;
     expiresInSec: number;
