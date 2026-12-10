@@ -189,3 +189,82 @@ export function formatTaskShareText(input: FormatTaskShareInput): string {
 
   return lines.join('\n');
 }
+
+/**
+ * 构造作品定位分享链接：`${origin}/worksheets/${worksheetId}?workId=${workId}`
+ */
+export function buildWorkShareUrl(opts: {
+  origin: string;
+  worksheetId: string;
+  workId: string;
+}): string {
+  const base = opts.origin.replace(/\/+$/, '');
+  return `${base}/worksheets/${encodeURIComponent(opts.worksheetId)}?workId=${encodeURIComponent(opts.workId)}`;
+}
+
+export interface ShareWorkTaskEntry {
+  title: string;
+  stages: ShareStageEntry[];
+}
+
+export interface FormatWorkShareInput {
+  workName: string;
+  tasks: ShareWorkTaskEntry[];
+  userMap: ReadonlyMap<string, string>;
+  url: string;
+  artifactNames?: string[];
+}
+
+/**
+ * 生成适合直接粘贴到聊天群的作品整体进度与入口分享文本（不含工序备注、提取码等敏感信息）。
+ */
+export function formatWorkShareText(input: FormatWorkShareInput): string {
+  const workName = input.workName.trim() || '未命名作品';
+  const taskSummaries = input.tasks.map((task) => {
+    const title = task.title.trim() || '未命名任务';
+    const visibleStages = task.stages.filter((s) => s.status !== 'na' && !s.hidden);
+    const isDone = visibleStages.length > 0 && visibleStages.every((s) => s.status === 'done');
+    return { title, visibleStages, isDone };
+  });
+
+  const hasAnyStages = taskSummaries.some((t) => t.visibleStages.length > 0);
+  const doneCount = taskSummaries.filter((t) => t.isDone).length;
+
+  let header = workName;
+  if (taskSummaries.length === 0) {
+    header = `${workName}（待添加分段）`;
+  } else if (hasAnyStages) {
+    header = `${workName}（已完成 ${doneCount}/${taskSummaries.length}）`;
+  } else {
+    header = `${workName}（共 ${taskSummaries.length} 条）`;
+  }
+
+  const lines: string[] = [header];
+
+  for (const item of taskSummaries) {
+    if (item.visibleStages.length === 0) {
+      lines.push(`⚪ ${item.title}`);
+      continue;
+    }
+    if (item.isDone) {
+      lines.push(`🟢 ${item.title}`);
+      continue;
+    }
+    const pending = item.visibleStages.filter((s) => s.status !== 'done');
+    const hasInProgress = pending.some((s) => s.status === 'in_progress');
+    const hasVacant = pending.some((s) => s.status === 'not_started' && s.assignees.length === 0);
+    const emoji = hasInProgress ? '🟠' : hasVacant ? '🔴' : '⚪';
+    const detail = pending
+      .map((s) => `${s.name}：${formatStageAssignees(s.assignees, input.userMap)}`)
+      .join('、');
+    lines.push(`${emoji} ${item.title} · ${detail}`);
+  }
+
+  const cleanedArtifacts = (input.artifactNames ?? []).map((n) => n.trim()).filter(Boolean);
+  if (cleanedArtifacts.length > 0) {
+    lines.push(`📦 共用资源：${cleanedArtifacts.join('、')}`);
+  }
+
+  lines.push(`🔗 查看作品：${input.url}`);
+  return lines.join('\n');
+}

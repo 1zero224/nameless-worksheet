@@ -242,6 +242,7 @@ function CanvasWorkBannerOverlay({
   onUpdateNaStages,
   onAddSegment,
   onUngroup,
+  onShare,
 }: {
   worksheetId: string;
   worksheetName: string;
@@ -271,6 +272,7 @@ function CanvasWorkBannerOverlay({
   ) => Promise<UpdateWorkNaStagesResponse | undefined>;
   onAddSegment: () => void;
   onUngroup: () => void;
+  onShare?: () => void;
 }) {
   const hasStages = stageCols.length > 0;
   const [renaming, setRenaming] = useState(false);
@@ -403,27 +405,21 @@ function CanvasWorkBannerOverlay({
   const isMerged = layout === 'merged';
   const hasCapsules = capsules.length > 0;
   const isSingleRowMerged = isMerged && height < 54 && !hasCapsules;
-  const maxTitleLines = height < 70 ? 1 : height < 100 ? 2 : 3;
-  const titleAvailWidth = Math.max(
-    40,
-    (width ?? 220) -
-      16 -
-      20 -
-      4 -
-      (hasCapsules ? 44 : 66) -
-      (work.publishStatus !== 'unpublished' ? 8 : 0),
-  );
+  const maxTitleLines = height < 84 ? (hasCapsules ? 1 : 2) : height < 115 ? 2 : 3;
+  const titleAvailWidth = Math.max(40, (width ?? 220) - 16 - 20 - 4);
   const estimatedTitleLines = isSingleRowMerged
     ? 1
     : estimateWrappedLines(work.name, titleAvailWidth, maxTitleLines, true);
   const estimatedTitleHeight = estimatedTitleLines * 19;
-  const availableForResources = height - 10 - estimatedTitleHeight - 4;
+  const availableForResources = height - 8 - estimatedTitleHeight - 3 - 22;
   const maxVisibleCapsules = Math.max(1, Math.min(6, Math.floor((availableForResources + 1) / 20)));
   const estimatedContentHeight = isSingleRowMerged
     ? 36
-    : 10 +
+    : 8 +
       estimatedTitleHeight +
-      (hasCapsules ? 4 + Math.min(capsules.length, maxVisibleCapsules) * 20 : 0);
+      3 +
+      (hasCapsules ? Math.min(capsules.length, maxVisibleCapsules) * 20 + 2 : 0) +
+      20;
   const stickyOffset = isMerged
     ? top < 0
       ? Math.min(-top, Math.max(0, height - estimatedContentHeight))
@@ -459,6 +455,22 @@ function CanvasWorkBannerOverlay({
         work.publishStatus === 'published' ? 'bg-emerald-500' : 'bg-zinc-400',
       )}
     />
+  );
+
+  const shareWorkBtn = onShare && (
+    <button
+      type="button"
+      data-testid={`work-share-btn-${work.id}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        onShare();
+      }}
+      aria-label={`分享作品 ${work.name}`}
+      title="复制作品进度与链接"
+      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-zinc-400 transition-colors hover:bg-black/[0.06] hover:text-zinc-900 cursor-pointer"
+    >
+      <Share2 className="h-3 w-3" />
+    </button>
   );
 
   const addSegmentBtn = (
@@ -751,7 +763,7 @@ function CanvasWorkBannerOverlay({
           className={cn(
             isSingleRowMerged
               ? 'flex h-full items-center gap-1 px-2'
-              : 'flex flex-col gap-1 px-2 py-[5px]',
+              : 'flex flex-col gap-[3px] px-2 py-1',
           )}
         >
           <div
@@ -782,13 +794,12 @@ function CanvasWorkBannerOverlay({
               </button>
             )}
 
-            <div className="flex shrink-0 items-center gap-0.5">
-              <span data-testid={`work-progress-${work.id}`} className="sr-only">
-                {progressText}
-              </span>
-              {publishDot}
-
-              {!hasCapsules && (
+            {isSingleRowMerged && (
+              <div className="flex shrink-0 items-center gap-0.5">
+                <span data-testid={`work-progress-${work.id}`} className="sr-only">
+                  {progressText}
+                </span>
+                {publishDot}
                 <WorkAttachmentSlots
                   worksheetId={worksheetId}
                   worksheetName={worksheetName}
@@ -798,25 +809,38 @@ function CanvasWorkBannerOverlay({
                   compact
                   iconOnly
                 />
-              )}
-
-              {addSegmentBtn}
-              {menuTriggerBtn}
-            </div>
+                {shareWorkBtn}
+                {addSegmentBtn}
+                {menuTriggerBtn}
+              </div>
+            )}
           </div>
 
-          {hasCapsules && (
-            <WorkAttachmentSlots
-              worksheetId={worksheetId}
-              worksheetName={worksheetName}
-              workId={work.id}
-              workName={work.name}
-              capsules={capsules}
-              variant="stacked"
-              compact
-              iconOnly
-              maxVisible={maxVisibleCapsules}
-            />
+          {!isSingleRowMerged && (
+            <>
+              <span data-testid={`work-progress-${work.id}`} className="sr-only">
+                {progressText}
+              </span>
+              <WorkAttachmentSlots
+                worksheetId={worksheetId}
+                worksheetName={worksheetName}
+                workId={work.id}
+                workName={work.name}
+                capsules={capsules}
+                variant="stacked"
+                compact
+                iconOnly
+                maxVisible={maxVisibleCapsules}
+                footerLeading={publishDot}
+                footerTrailing={
+                  <>
+                    {shareWorkBtn}
+                    {addSegmentBtn}
+                    {menuTriggerBtn}
+                  </>
+                }
+              />
+            </>
           )}
 
           {modals}
@@ -872,6 +896,7 @@ function CanvasWorkBannerOverlay({
 
           <div className="flex shrink-0 items-center gap-0.5">
             {publishDot}
+            {shareWorkBtn}
             {addSegmentBtn}
             {menuTriggerBtn}
           </div>
@@ -1307,6 +1332,7 @@ function AnchoredStagePopover({
   remoteConflict,
   onClearConflict,
   onOpenStageArtifacts,
+  onShare,
   onCommit,
   onClose,
 }: {
@@ -1319,6 +1345,7 @@ function AnchoredStagePopover({
   remoteConflict: StageCellConflict | null;
   onClearConflict: () => void;
   onOpenStageArtifacts: () => void;
+  onShare?: () => void;
   onCommit: (payload: {
     assignees: Assignee[];
     status: StageStatus;
@@ -1420,9 +1447,23 @@ function AnchoredStagePopover({
         />
       </PopoverAnchor>
       <PopoverContent className="w-80 space-y-3" data-testid="stage-cell-popover">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-zinc-900">{columnName}</span>
-          <span className="text-[11px] text-zinc-400">可多选用户或输入纯文本名字</span>
+        <div className="flex items-center justify-between gap-2">
+          <span className="min-w-0 truncate text-xs font-semibold text-zinc-900">{columnName}</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span className="text-[11px] text-zinc-400">可多选用户或输入纯文本名字</span>
+            {onShare && (
+              <button
+                type="button"
+                data-testid="stage-popover-share-btn"
+                aria-label={`分享 ${columnName} 工序`}
+                title={`复制「${columnName}」工序进度与资源卡片链接`}
+                onClick={onShare}
+                className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-black/[0.05] hover:text-zinc-900 cursor-pointer"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         {conflict && (
@@ -1879,6 +1920,7 @@ export interface WorksheetCanvasGridProps {
   onOpenDetail: (taskId: string, opts?: { focusFiles?: boolean }) => void;
   onOpenCellHistory: (scope: CellChangeLogScope) => void;
   onShareTask?: (task: TaskDetail, stageCol?: ColumnConfig | null) => void;
+  onShareWork?: (block: Extract<GridDisplayBlock, { kind: 'work' }>) => void;
   openStageResourcesRequest?: { taskId: string; stageColumnId: string; nonce: number } | null;
   onConsumeStageResourcesRequest?: () => void;
   onClearTextConflict: (key: string) => void;
@@ -1937,6 +1979,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
     onOpenDetail,
     onOpenCellHistory,
     onShareTask,
+    onShareWork,
     openStageResourcesRequest = null,
     onConsumeStageResourcesRequest,
     onClearTextConflict,
@@ -3126,7 +3169,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         workTaskCounts.get(task.workId) === 1 &&
         (artifactSummary.workCapsules[task.workId]?.length ?? 0) > 0
       ) {
-        maxLines = 2;
+        maxLines = 3;
       }
       for (const col of columnDefs) {
         if (!col.isTextCell) continue;
@@ -3136,8 +3179,8 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
         if (col.kind === 'title') {
           text = task.title;
           if (hasWorkColumn && !task.workId) {
-            // 单行独立作品横跨「作品 + 分段」两列，右侧预留 📎 + + + ··· 图标空间
-            availWidth = col0Width + col1Width - 96;
+            // 单行独立作品横跨「作品 + 分段」两列，右侧预留 📎 + 分享 + + + ··· 图标空间
+            availWidth = col0Width + col1Width - 118;
             isHtmlStandalone = true;
           }
         } else if (col.kind === 'divisionNote') {
@@ -3982,6 +4025,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
                     onUpdateNaStages={(body) => onUpdateWorkNaStages(block.work.id, body)}
                     onAddSegment={() => onOpenAddSegment(block.work.id)}
                     onUngroup={() => onUngroupWork(block)}
+                    onShare={onShareWork ? () => onShareWork(block) : undefined}
                   />
                 </div>
               );
@@ -4051,6 +4095,18 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
                       <Paperclip className="h-3 w-3" />
                       {fileCount > 0 && <span className="tabular-nums">{fileCount}</span>}
                     </button>
+                    {onShareTask && (
+                      <button
+                        type="button"
+                        data-testid={`standalone-share-btn-${task.id}`}
+                        onClick={() => onShareTask(task)}
+                        aria-label={`分享 ${task.title}`}
+                        title="复制任务进度与链接"
+                        className="inline-flex h-5 w-5 items-center justify-center rounded-[2px] text-zinc-400 transition-colors hover:bg-black/[0.06] hover:text-zinc-900 cursor-pointer"
+                      >
+                        <Share2 className="h-3 w-3" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => openEditorForCell(0, rowIndex)}
@@ -4118,6 +4174,7 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
                     onUpdateNaStages={(body) => onUpdateWorkNaStages(block.work.id, body)}
                     onAddSegment={() => onOpenAddSegment(block.work.id)}
                     onUngroup={() => onUngroupWork(block)}
+                    onShare={onShareWork ? () => onShareWork(block) : undefined}
                   />
                 </div>
               );
@@ -4189,6 +4246,9 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
                     rowIndex: snap.rowIndex,
                   });
                 }}
+                onShare={
+                  onShareTask ? () => onShareTask(activePopoverTask, stageColCfg) : undefined
+                }
                 onCommit={(payload) => onPatchStage(activePopover.taskId, stageColCfg.id, payload)}
                 onClose={() => {
                   onSetEditingFocus(activePopover.taskId, activePopover.columnKey, false);

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildTaskShareUrl,
+  buildWorkShareUrl,
   decodeShortUuid,
   encodeShortUuid,
   formatTaskShareText,
+  formatWorkShareText,
   getShareStageEmoji,
 } from './task-share.js';
 
@@ -172,5 +174,81 @@ describe('task-share 文本格式化', () => {
         `📎 查看「时轴」工序资源：${url}`,
       ].join('\n'),
     );
+  });
+
+  it('格式化作品分享文本与作品定位链接（含分段进度、共用资源与空作品）', () => {
+    const url = buildWorkShareUrl({
+      origin: 'https://work.example.com/',
+      worksheetId: 'ws-1',
+      workId: 'work-1',
+    });
+    expect(url).toBe('https://work.example.com/worksheets/ws-1?workId=work-1');
+
+    const text = formatWorkShareText({
+      workName: '5th 演唱会',
+      userMap,
+      url,
+      artifactNames: ['全篇原片', '通用字体包'],
+      tasks: [
+        {
+          title: 'Disc 1 正片',
+          stages: [
+            {
+              columnId: STAGE_TIMING,
+              name: '时轴',
+              status: 'done',
+              assignees: [{ type: 'user', userId: USER_A }],
+            },
+            {
+              columnId: STAGE_TRANS,
+              name: '翻译',
+              status: 'done',
+              assignees: [{ type: 'user', userId: USER_B }],
+            },
+          ],
+        },
+        {
+          title: 'Disc 2 特典',
+          stages: [
+            {
+              columnId: STAGE_TIMING,
+              name: '时轴',
+              status: 'done',
+              assignees: [{ type: 'user', userId: USER_A }],
+            },
+            {
+              columnId: STAGE_TRANS,
+              name: '翻译',
+              status: 'in_progress',
+              assignees: [{ type: 'user', userId: USER_B }],
+            },
+            {
+              columnId: STAGE_PROOF,
+              name: '校对',
+              status: 'not_started',
+              assignees: [],
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(text).toBe(
+      [
+        '5th 演唱会（已完成 1/2）',
+        '🟢 Disc 1 正片',
+        '🟠 Disc 2 特典 · 翻译：李四、校对：空缺',
+        '📦 共用资源：全篇原片、通用字体包',
+        `🔗 查看作品：${url}`,
+      ].join('\n'),
+    );
+
+    const emptyText = formatWorkShareText({
+      workName: '待开工企划',
+      userMap,
+      url,
+      tasks: [],
+    });
+    expect(emptyText).toBe(['待开工企划（待添加分段）', `🔗 查看作品：${url}`].join('\n'));
   });
 });

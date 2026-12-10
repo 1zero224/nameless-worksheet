@@ -13,7 +13,7 @@ import {
   Plus,
   Unlink,
 } from 'lucide-react';
-import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { CreateArtifactModal } from '@/components/artifact/ArtifactFormModal.js';
 import {
   ArtifactQuickPopoverContent,
@@ -55,6 +55,8 @@ export function WorkAttachmentSlots({
   iconOnly = false,
   variant = 'inline',
   maxVisible = 3,
+  footerLeading,
+  footerTrailing,
 }: {
   worksheetId: string;
   worksheetName?: string;
@@ -65,6 +67,8 @@ export function WorkAttachmentSlots({
   iconOnly?: boolean;
   variant?: 'inline' | 'stacked';
   maxVisible?: number;
+  footerLeading?: ReactNode;
+  footerTrailing?: ReactNode;
 }) {
   // 整个作品槽位共用唯一一个 Popover，切换不同资源胶囊时直接切换锚点与焦点资源，杜绝双 Popover 互相关闭闪退
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -242,19 +246,23 @@ export function WorkAttachmentSlots({
       data-work-attachment-slots={workId}
     >
       {isStacked ? (
-        visibleCapsules.length > 0 ? (
-          visibleCapsules.map((cap, idx) => {
-            const isLast = idx === visibleCapsules.length - 1;
-            return (
-              <div key={cap.artifactId} className="flex w-full min-w-0 items-center gap-0.5">
-                {renderCapsule(cap)}
-                {isLast && manageButton}
-              </div>
-            );
-          })
-        ) : (
-          <div className="flex w-full min-w-0 items-center">{manageButton}</div>
-        )
+        <>
+          {visibleCapsules.map((cap) => (
+            <div key={cap.artifactId} className="flex w-full min-w-0 items-center">
+              {renderCapsule(cap)}
+            </div>
+          ))}
+          <div
+            className={cn(
+              'flex w-full min-w-0 items-center gap-0.5',
+              visibleCapsules.length > 0 && 'pt-[2px]',
+            )}
+          >
+            {footerLeading}
+            {manageButton}
+            {footerTrailing}
+          </div>
+        </>
       ) : (
         <>
           {visibleCapsules.map((cap, idx) => (

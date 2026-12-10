@@ -35,7 +35,11 @@ import { queryKeys } from '@/api/keys.js';
 import { TopBarRightSlot } from '@/app/AppShell.js';
 import { useMe } from '@/app/AuthContext.js';
 import { KeywordSearchInput } from '@/components/search/KeywordSearchInput.js';
-import { buildStagesFromTaskDetail, copyTaskOrStageShare } from '@/components/task/share-utils.js';
+import {
+  buildStagesFromTaskDetail,
+  copyTaskOrStageShare,
+  copyWorkShare,
+} from '@/components/task/share-utils.js';
 import { TaskDetailDrawer } from '@/components/task/TaskDetailDrawer.js';
 import { peerColorForUser } from '@/components/ui/colors.js';
 import { ConfirmDialog, ModalDialog, useToast } from '@/components/ui/overlays.js';
@@ -443,6 +447,7 @@ export function WorksheetDetailPage({
   const workMap = useMemo(() => new Map(allWorks.map((w) => [w.id, w])), [allWorks]);
 
   const locateTaskId = searchParams.get('taskId');
+  const locateWorkId = searchParams.get('workId');
   const locateStageId = searchParams.get('stageId');
   const locateOpen = searchParams.get('open');
   const locateStageMissing = searchParams.get('stageMissing') === '1';
@@ -543,6 +548,44 @@ export function WorksheetDetailPage({
     pushToast,
   ]);
 
+  useEffect(() => {
+    if (!locateWorkId || locateTaskId || !data) return;
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('workId');
+
+    const targetWork = workMap.get(locateWorkId);
+    if (!targetWork) {
+      pushToast({ message: '该作品不存在或已被删除', variant: 'info' });
+      setSearchParams(nextParams, { replace: true });
+      return;
+    }
+
+    setStatusChip('all');
+    setAssigneeFilter('');
+    setWorkFilter('');
+    setKeyword('');
+
+    if (targetWork.publishStatus === 'published') {
+      setPublishedExpanded(true);
+    } else if (targetWork.publishStatus === 'shelved') {
+      setShelvedExpanded(true);
+    }
+
+    setCollapsedWorkIds((prev) => {
+      if (!prev.has(locateWorkId)) return prev;
+      const next = new Set(prev);
+      next.delete(locateWorkId);
+      return next;
+    });
+
+    const firstTask = data.tasks.find((t) => t.workId === locateWorkId);
+    if (firstTask) {
+      setHighlightedTaskId(firstTask.id);
+    }
+
+    setSearchParams(nextParams, { replace: true });
+  }, [locateWorkId, locateTaskId, data, workMap, searchParams, setSearchParams, pushToast]);
+
   const consumeStageResourcesRequest = useCallback(() => {
     setStageResourcesRequest(null);
   }, []);
@@ -564,6 +607,23 @@ export function WorksheetDetailPage({
       pushToast({ message, variant: ok ? 'success' : 'error' });
     },
     [data, workMap, userMap, pushToast],
+  );
+
+  const handleShareWork = useCallback(
+    async (block: Extract<GridDisplayBlock, { kind: 'work' }>) => {
+      if (!data) return;
+      const { ok, message } = await copyWorkShare({
+        worksheetId: data.worksheet.id,
+        workId: block.work.id,
+        workName: block.work.name,
+        tasks: block.tasks,
+        columns: data.columns,
+        artifactSummary: data.artifactSummary,
+        userMap,
+      });
+      pushToast({ message, variant: ok ? 'success' : 'error' });
+    },
+    [data, userMap, pushToast],
   );
 
   const setEditingFocus = useCallback(
@@ -1644,6 +1704,7 @@ export function WorksheetDetailPage({
           setLogsOpen(true);
         }}
         onShareTask={(t, stageCol) => void handleShareTask(t, stageCol)}
+        onShareWork={(block) => void handleShareWork(block)}
         openStageResourcesRequest={stageResourcesRequest}
         onConsumeStageResourcesRequest={consumeStageResourcesRequest}
         onClearTextConflict={clearTextConflict}

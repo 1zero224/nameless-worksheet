@@ -1,8 +1,10 @@
 import {
   type BoardStageSummary,
   buildTaskShareUrl,
+  buildWorkShareUrl,
   type ColumnConfig,
   formatTaskShareText,
+  formatWorkShareText,
   getEffectiveStageCell,
   type ShareStageEntry,
   type TaskDetail,
@@ -85,5 +87,36 @@ export async function copyTaskOrStageShare(opts: {
       ? `已复制「${stageLabel}」工序分享`
       : '已复制任务进度与链接'
     : '复制失败，请手动复制';
+  return { ok, text, message };
+}
+
+export async function copyWorkShare(opts: {
+  worksheetId: string;
+  workId: string;
+  workName: string;
+  tasks: TaskDetail[];
+  columns: ColumnConfig[];
+  artifactSummary?: WorksheetArtifactSummary | null;
+  userMap: ReadonlyMap<string, string>;
+}): Promise<{ ok: boolean; text: string; message: string }> {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const url = buildWorkShareUrl({
+    origin,
+    worksheetId: opts.worksheetId,
+    workId: opts.workId,
+  });
+  const capsules = opts.artifactSummary?.workCapsules[opts.workId] ?? [];
+  const text = formatWorkShareText({
+    workName: opts.workName,
+    tasks: opts.tasks.map((task) => ({
+      title: task.title,
+      stages: buildStagesFromTaskDetail(task, opts.columns, opts.artifactSummary),
+    })),
+    userMap: opts.userMap,
+    url,
+    artifactNames: capsules.map((c) => c.name),
+  });
+  const ok = await copyToClipboard(text);
+  const message = ok ? '已复制作品进度与链接' : '复制失败，请手动复制';
   return { ok, text, message };
 }

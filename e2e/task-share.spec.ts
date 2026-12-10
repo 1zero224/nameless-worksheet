@@ -1,5 +1,30 @@
-import { type APIRequestContext, expect, test } from '@playwright/test';
+import { type APIRequestContext, expect, type Page, test } from '@playwright/test';
 import { expectNoHorizontalOverflow, loginViaUi, readE2eState } from './helpers.js';
+
+interface GridGeometryHost extends HTMLDivElement {
+  __nwGridGeometry?: {
+    getCellPoint: (taskId: string, columnKey: string) => { x: number; y: number } | null;
+  };
+}
+
+async function clickStageCell(page: Page, taskId: string, columnKey: string) {
+  let pt: { x: number; y: number } | null = null;
+  await expect
+    .poll(async () => {
+      pt = await page.getByTestId('worksheet-canvas-grid').evaluate(
+        (el, { tId, cKey }) => {
+          return (el as GridGeometryHost).__nwGridGeometry?.getCellPoint(tId, cKey) ?? null;
+        },
+        { tId: taskId, cKey: columnKey },
+      );
+      return pt !== null;
+    })
+    .toBe(true);
+  if (!pt) throw new Error(`Canvas cell not found: (${taskId}, ${columnKey})`);
+  const target = pt as { x: number; y: number };
+  await page.mouse.move(target.x, target.y);
+  await page.mouse.click(target.x, target.y);
+}
 
 const ORIGIN = 'http://127.0.0.1:3100';
 const ADMIN_LOGIN = 'admin_e2e';
@@ -208,6 +233,19 @@ test.describe('任务与工序快速分享 + 无状态短链定位', () => {
     // 资源浮层顶栏也支持直接分享本工序
     await expect(page.getByTestId('quick-popover-share-btn')).toBeVisible();
     await expect(page.getByTestId('task-detail-drawer')).toHaveCount(0);
+
+    // 3b. 关闭资源浮层后点击工序格，验证工序格弹窗内分享按钮可一键复制
+    await page.getByTestId('quick-popover-close-btn').click();
+    await expect(quickPopover).toHaveCount(0);
+    await clickStageCell(page, task.id, transCol!.id);
+    const stagePopover = page.getByTestId('stage-cell-popover');
+    await expect(stagePopover).toBeVisible();
+    const stagePopoverShareBtn = stagePopover.getByTestId('stage-popover-share-btn');
+    await expect(stagePopoverShareBtn).toBeVisible();
+    await stagePopoverShareBtn.click();
+    await expect(page.getByText('已复制「翻译」工序分享')).toBeVisible();
+    const popoverShareText = await page.evaluate(() => navigator.clipboard.readText());
+    expect(popoverShareText).toBe(stageShareText);
 
     // 4. 桌面端直接访问「任务短链」-> 自动打开任务详情侧栏
     await page.goto(taskShortUrl);
