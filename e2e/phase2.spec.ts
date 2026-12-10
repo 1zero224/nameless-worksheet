@@ -315,7 +315,8 @@ test.describe('阶段 2 端到端验收（V1–V14 + Teable Canvas 表格与作�
     await pageA.getByTestId('inline-add-segment-row').getByRole('button', { name: '完成' }).click();
 
     // 作品大标题横幅折叠 / 展开与原地重命名
-    await pageA.getByRole('button', { name: '折叠作品 5th 演唱会' }).click();
+    await pageA.getByRole('button', { name: '作品操作 5th 演唱会' }).click();
+    await pageA.getByRole('menuitem', { name: '折叠分段' }).click();
     await expect(pageA.locator('[data-task-row]', { hasText: '0-36:37' })).toHaveCount(0);
     await pageA.getByRole('button', { name: '展开作品 5th 演唱会' }).click();
     const seg1Row = pageA.locator('[data-task-row]', { hasText: '0-36:37' });

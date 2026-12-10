@@ -247,21 +247,22 @@ export function WorkAttachmentSlots({
     >
       {isStacked ? (
         <>
-          {visibleCapsules.map((cap) => (
-            <div key={cap.artifactId} className="flex w-full min-w-0 items-center">
-              {renderCapsule(cap)}
-            </div>
-          ))}
           <div
             className={cn(
               'flex w-full min-w-0 items-center gap-0.5',
-              visibleCapsules.length > 0 && 'pt-[2px]',
+              !footerLeading && '-ml-1',
+              visibleCapsules.length > 0 && 'pb-[2px]',
             )}
           >
             {footerLeading}
             {manageButton}
             {footerTrailing}
           </div>
+          {visibleCapsules.map((cap) => (
+            <div key={cap.artifactId} className="-mx-1 flex min-w-0 items-center">
+              {renderCapsule(cap)}
+            </div>
+          ))}
         </>
       ) : (
         <>

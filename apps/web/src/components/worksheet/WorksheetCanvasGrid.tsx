@@ -406,7 +406,7 @@ function CanvasWorkBannerOverlay({
   const hasCapsules = capsules.length > 0;
   const isSingleRowMerged = isMerged && height < 54 && !hasCapsules;
   const maxTitleLines = height < 84 ? (hasCapsules ? 1 : 2) : height < 115 ? 2 : 3;
-  const titleAvailWidth = Math.max(40, (width ?? 220) - 16 - 20 - 4);
+  const titleAvailWidth = Math.max(40, (width ?? 220) - 16);
   const estimatedTitleLines = isSingleRowMerged
     ? 1
     : estimateWrappedLines(work.name, titleAvailWidth, maxTitleLines, true);
@@ -772,8 +772,6 @@ function CanvasWorkBannerOverlay({
               isSingleRowMerged ? 'flex-1 items-center' : 'w-full items-start',
             )}
           >
-            {collapseBtn}
-
             {renaming ? (
               renameEditor
             ) : (
