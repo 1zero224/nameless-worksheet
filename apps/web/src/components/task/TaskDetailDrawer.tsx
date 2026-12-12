@@ -166,8 +166,8 @@ export function TaskDetailDrawer({
     setWorkNameInput(w?.name ?? '');
     setWorkMenuOpen(false);
     setDivisionNote(task.divisionNote);
-    setPublishedAt((w ? w.publishedAt : task.publishedAt) ?? '');
-    setPublishUrl((w ? w.publishUrl : task.publishUrl) ?? '');
+    setPublishedAt(task.publishedAt ?? '');
+    setPublishUrl(task.publishUrl ?? '');
     const nextCustom: Record<string, string> = {};
     for (const c of wsData.columns) {
       if (c.type !== 'stage') {
@@ -645,14 +645,7 @@ export function TaskDetailDrawer({
                       value={publishedAt}
                       onChange={(e) => {
                         setPublishedAt(e.target.value);
-                        if (currentWork) {
-                          patchWorkMutation.mutate({
-                            workId: currentWork.id,
-                            body: { publishedAt: e.target.value || null },
-                          });
-                        } else {
-                          patchTaskMutation.mutate({ publishedAt: e.target.value || null });
-                        }
+                        patchTaskMutation.mutate({ publishedAt: e.target.value || null });
                       }}
                     />
                   </div>
@@ -668,23 +661,20 @@ export function TaskDetailDrawer({
                       value={publishUrl}
                       onChange={(e) => setPublishUrl(e.target.value)}
                       onBlur={() => {
-                        const prevUrl = currentWork ? currentWork.publishUrl : task.publishUrl;
+                        const prevUrl = task.publishUrl;
                         if ((publishUrl.trim() || null) !== prevUrl) {
-                          if (currentWork) {
-                            patchWorkMutation.mutate({
-                              workId: currentWork.id,
-                              body: { publishUrl: publishUrl.trim() || null },
-                            });
-                          } else {
-                            patchTaskMutation.mutate({ publishUrl: publishUrl.trim() || null });
-                          }
+                          patchTaskMutation.mutate({ publishUrl: publishUrl.trim() || null });
                         }
                       }}
-                      placeholder="https://..."
+                      placeholder={
+                        currentWork?.publishUrl
+                          ? `留空继承作品：${currentWork.publishUrl}`
+                          : 'https://...'
+                      }
                     />
-                    {(currentWork ? currentWork.publishUrl : task.publishUrl) && (
+                    {(task.publishUrl || currentWork?.publishUrl) && (
                       <a
-                        href={(currentWork ? currentWork.publishUrl : task.publishUrl) ?? undefined}
+                        href={(task.publishUrl || currentWork?.publishUrl) ?? undefined}
                         target="_blank"
                         rel="noopener noreferrer"
                         aria-label="打开外链"

@@ -21,6 +21,4 @@ export const queryKeys = {
   workArtifacts: (workId: string) => ['work-artifacts', workId] as const,
   taskArtifactsAll: ['task-artifacts'] as const,
   taskArtifacts: (taskId: string) => ['task-artifacts', taskId] as const,
-  workloadAll: ['workload'] as const,
-  workload: (params: Record<string, string>) => ['workload', params] as const,
 };

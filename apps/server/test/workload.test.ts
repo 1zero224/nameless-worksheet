@@ -333,4 +333,136 @@ describe('事件驱动工作量自动统计（/api/workload/*）', () => {
     ).json() as WorkloadSummaryResponse;
     expect(bSummary.overview.totalTasks).toBe(0);
   });
+
+  it('未发布和已搁置的任务只要挂载了文件即照常统计，且未动工的下游工序不提前计入', async () => {
+    // 使用 projectB 独立验证，避免与上个用例数据串扰
+    const wsRes = await env.app.inject({
+      method: 'POST',
+      url: '/api/worksheets',
+      headers: headers(projectB.admin.cookie),
+      payload: { name: '中短视频', color: 'sky', template: 'standard_video' },
+    });
+    expect(wsRes.statusCode).toBe(201);
+    const ws = wsRes.json();
+    const wsId: string = ws.worksheet.id;
+    const colsByName = new Map<string, string>(
+      ws.columns.map((c: { id: string; name: string }) => [c.name, c.id]),
+    );
+    const transColId = colsByName.get('翻译')!;
+    const proofColId = colsByName.get('校对')!;
+
+    // 1. 未发布且无任何附件的纯坑位任务 -> 不应计入
+    const emptyTask = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${wsId}/tasks`,
+        headers: headers(projectB.admin.cookie),
+        payload: { title: '纯坑位未动工任务' },
+      })
+    ).json();
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${emptyTask.id}/stages/${transColId}`,
+      headers: headers(projectB.admin.cookie),
+      payload: {
+        assignees: [{ type: 'user', userId: projectB.admin.id }],
+        status: 'todo',
+        baseRevision: 0,
+      },
+    });
+
+    // 2. 已搁置任务，但翻译格挂载了 .ass 字幕文件（校对格仅认领 todo 未交文件）-> 应统计翻译，不提前统计校对
+    const shelvedTask = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${wsId}/tasks`,
+        headers: headers(projectB.admin.cookie),
+        payload: { title: '搁置但已翻译完成的视频' },
+      })
+    ).json();
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${shelvedTask.id}`,
+      headers: headers(projectB.admin.cookie),
+      payload: { changes: { publishStatus: 'shelved' } },
+    });
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${shelvedTask.id}/stages/${transColId}`,
+      headers: headers(projectB.admin.cookie),
+      payload: {
+        assignees: [{ type: 'user', userId: projectB.admin.id }],
+        status: 'in_progress',
+        baseRevision: 0,
+      },
+    });
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${shelvedTask.id}/stages/${proofColId}`,
+      headers: headers(projectB.admin.cookie),
+      payload: {
+        assignees: [{ type: 'user', userId: projectB.user.id }],
+        status: 'todo',
+        baseRevision: 0,
+      },
+    });
+
+    // 给翻译工序格挂载一份 5 分钟（300 秒）、10 个中文字的 .ass 字幕
+    const assBuf = Buffer.from(
+      '[Events]\nDialogue: 0,0:00:01.00,0:05:00.00,Default,,0,0,0,,搁置任务十个中文字测\n',
+      'utf8',
+    );
+    const initRes = await env.app.inject({
+      method: 'POST',
+      url: '/api/uploads/sessions',
+      headers: headers(projectB.admin.cookie),
+      payload: {
+        mode: 'create_artifact',
+        scope: { kind: 'stage', taskId: shelvedTask.id, stageColumnId: transColId },
+        name: 'shelved_trans.ass',
+        filename: 'shelved_trans.ass',
+        sizeBytes: assBuf.length,
+        mimeType: 'text/plain',
+        idempotencyKey: 'workload-test-shelved-ass-0001',
+      },
+    });
+    expect(initRes.statusCode).toBe(201);
+    const up = initRes.json();
+    const putRes = await fetch(up.singlePutUrl, {
+      method: 'PUT',
+      headers: { 'content-type': up.mimeType },
+      body: assBuf,
+    });
+    expect(putRes.ok).toBe(true);
+    const doneRes = await env.app.inject({
+      method: 'POST',
+      url: `/api/uploads/sessions/${up.sessionId}/complete`,
+      headers: headers(projectB.admin.cookie),
+      payload: {},
+    });
+    expect(doneRes.statusCode).toBe(200);
+
+    await env.app.ctx.workloadEngine.flush();
+
+    const summaryRes = await env.app.inject({
+      method: 'GET',
+      url: '/api/workload/summary',
+      headers: headers(projectB.admin.cookie, false),
+    });
+    expect(summaryRes.statusCode).toBe(200);
+    const summary = summaryRes.json() as WorkloadSummaryResponse;
+
+    // 只计入挂载了文件的 shelvedTask，不计入无文件的 emptyTask
+    expect(summary.overview.totalTasks).toBe(1);
+    expect(summary.tasks[0]?.taskId).toBe(shelvedTask.id);
+    expect(summary.tasks[0]?.durationSec).toBe(300);
+    expect(summary.tasks[0]?.cnChars).toBe(10);
+
+    const adminStats = summary.people.find((p) => p.userId === projectB.admin.id);
+    const userStats = summary.people.find((p) => p.userId === projectB.user.id);
+    expect(adminStats?.avTransMin).toBe(5);
+    expect(adminStats?.avTransCnChars).toBe(10);
+    // 校对仅 todo 且未挂文件，不应被提前计入
+    expect(userStats).toBeUndefined();
+  });
 });

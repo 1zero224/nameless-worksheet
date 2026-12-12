@@ -344,6 +344,28 @@ describe('阶段 5 T4: 自由表格、通用文档在线表与已搁置状态', 
     });
     expect(forbidRes.statusCode).toBe(400);
 
+    // 1b. 允许归属作品的子任务独立维护 publishUrl / publishedAt
+    const subUrlRes = await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${t2.id}`,
+      headers: {
+        cookie: projectA.admin.cookie,
+        origin: TEST_ORIGIN,
+        'content-type': 'application/json',
+      },
+      payload: JSON.stringify({
+        changes: {
+          publishedAt: '2026-05-02',
+          publishUrl: 'https://example.com/concert-part2',
+        },
+        force: true,
+      }),
+    });
+    expect(subUrlRes.statusCode).toBe(200);
+    const t2Updated = subUrlRes.json() as TaskDetail;
+    expect(t2Updated.publishedAt).toBe('2026-05-02');
+    expect(t2Updated.publishUrl).toBe('https://example.com/concert-part2');
+
     // 2. 通过作品接口设为已发布，整组任务立即离开看板
     const pubWorkRes = await env.app.inject({
       method: 'PATCH',
@@ -421,5 +443,7 @@ describe('阶段 5 T4: 自由表格、通用文档在线表与已搁置状态', 
     const t2After = wsFull.tasks.find((t) => t.id === t2.id);
     expect(t2After?.workId).toBeNull();
     expect(t2After?.publishStatus).toBe('shelved');
+    expect(t2After?.publishedAt).toBe('2026-05-02');
+    expect(t2After?.publishUrl).toBe('https://example.com/concert-part2');
   });
 });

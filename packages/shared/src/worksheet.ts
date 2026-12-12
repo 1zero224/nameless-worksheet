@@ -600,8 +600,8 @@ export function getEffectivePublishInfo(
   if (work) {
     return {
       publishStatus: work.publishStatus,
-      publishedAt: work.publishedAt ?? null,
-      publishUrl: work.publishUrl ?? null,
+      publishedAt: task.publishedAt ?? work.publishedAt ?? null,
+      publishUrl: task.publishUrl ?? work.publishUrl ?? null,
     };
   }
   return {

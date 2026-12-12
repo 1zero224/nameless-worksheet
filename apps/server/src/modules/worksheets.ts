@@ -1259,8 +1259,8 @@ export function registerWorksheetRoutes(
             .set({
               workId: null,
               publishStatus: work.publishStatus,
-              publishedAt: work.publishedAt,
-              publishUrl: work.publishUrl,
+              publishedAt: sql`coalesce(${schema.tasks.publishedAt}, ${work.publishedAt})`,
+              publishUrl: sql`coalesce(${schema.tasks.publishUrl}, ${work.publishUrl})`,
               revision: sql`${schema.tasks.revision} + 1`,
               updatedAt: now,
             })

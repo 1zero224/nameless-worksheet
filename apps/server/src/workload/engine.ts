@@ -397,15 +397,6 @@ export class WorkloadEngine {
     const effPublished =
       isArchive || task.publishStatus === 'published' || work?.publishStatus === 'published';
 
-    if (!effPublished) {
-      if (existing) {
-        await this.#db
-          .delete(schema.taskWorkloadSnapshots)
-          .where(eq(schema.taskWorkloadSnapshots.taskId, taskId));
-      }
-      return { status: 'removed' };
-    }
-
     let workTaskCount = 1;
     if (work) {
       const siblings = await this.#db
@@ -419,6 +410,23 @@ export class WorkloadEngine {
           ),
         );
       workTaskCount = Math.max(1, siblings.length);
+    }
+
+    const attachments = await this.#parseMountedAttachments(
+      projectId,
+      task.id,
+      work?.id ?? null,
+      workTaskCount,
+    );
+
+    // 统计与发布状态解耦：只要已发布（含留念表）或挂载了有效附件（含未发布/已搁置），均纳入统计
+    if (!effPublished && attachments.length === 0) {
+      if (existing) {
+        await this.#db
+          .delete(schema.taskWorkloadSnapshots)
+          .where(eq(schema.taskWorkloadSnapshots.taskId, taskId));
+      }
+      return { status: 'removed' };
     }
 
     const cols = await this.#db
@@ -447,13 +455,6 @@ export class WorkloadEngine {
         }
       }
     }
-
-    const attachments = await this.#parseMountedAttachments(
-      projectId,
-      task.id,
-      work?.id ?? null,
-      workTaskCount,
-    );
 
     const evidence: string[] = [];
     const aiReasons: string[] = [];
@@ -737,7 +738,7 @@ export class WorkloadEngine {
       return { processed: 0, autoOk: 0, aiNeeded: 0, missingSource: 0, skippedManual: 0 };
     }
 
-    const [taskRows, workRows] = await Promise.all([
+    const [taskRows, workRows, artifactRows] = await Promise.all([
       this.#db
         .select({
           id: schema.tasks.id,
@@ -757,10 +758,23 @@ export class WorkloadEngine {
         .select({ id: schema.works.id, publishStatus: schema.works.publishStatus })
         .from(schema.works)
         .where(eq(schema.works.projectId, projectId)),
+      this.#db
+        .select({
+          taskId: schema.artifacts.taskId,
+          workId: schema.artifacts.workId,
+        })
+        .from(schema.artifacts)
+        .where(and(eq(schema.artifacts.projectId, projectId), isNull(schema.artifacts.deletedAt))),
     ]);
 
     const wsById = new Map(wsRows.map((w) => [w.id, w]));
     const workById = new Map(workRows.map((w) => [w.id, w]));
+    const tasksWithArtifact = new Set<string>();
+    const worksWithArtifact = new Set<string>();
+    for (const a of artifactRows) {
+      if (a.taskId) tasksWithArtifact.add(a.taskId);
+      if (a.workId && !a.taskId) worksWithArtifact.add(a.workId);
+    }
 
     const result: RecomputeWorkloadResponse = {
       processed: 0,
@@ -778,7 +792,9 @@ export class WorkloadEngine {
         isArchiveFreeWorksheet(ws.name) ||
         t.publishStatus === 'published' ||
         wk?.publishStatus === 'published';
-      if (!isPub) continue;
+      const hasArtifact =
+        tasksWithArtifact.has(t.id) || (t.workId ? worksWithArtifact.has(t.workId) : false);
+      if (!isPub && !hasArtifact) continue;
 
       const r = await this.computeTaskSnapshot(projectId, t.id);
       if (r.status === 'removed') continue;
@@ -877,7 +893,7 @@ export class WorkloadEngine {
     projectId: string,
     filter?: { from?: string; to?: string; category?: WorkloadCategory },
   ): Promise<WorkloadSummaryResponse> {
-    const [wsRows, workRows, colRows, userRows, snapshotRows] = await Promise.all([
+    const [wsRows, workRows, colRows, userRows, snapshotRows, artifactRows] = await Promise.all([
       this.#db
         .select()
         .from(schema.worksheets)
@@ -901,7 +917,31 @@ export class WorkloadEngine {
         .select()
         .from(schema.taskWorkloadSnapshots)
         .where(eq(schema.taskWorkloadSnapshots.projectId, projectId)),
+      this.#db
+        .select({
+          taskId: schema.artifacts.taskId,
+          workId: schema.artifacts.workId,
+          stageColumnId: schema.artifacts.stageColumnId,
+        })
+        .from(schema.artifacts)
+        .where(and(eq(schema.artifacts.projectId, projectId), isNull(schema.artifacts.deletedAt))),
     ]);
+
+    const tasksWithArtifact = new Set<string>();
+    const worksWithArtifact = new Set<string>();
+    const stageColsWithArtifactByTask = new Map<string, Set<string>>();
+    for (const a of artifactRows) {
+      if (a.taskId) {
+        tasksWithArtifact.add(a.taskId);
+        if (a.stageColumnId) {
+          const set = stageColsWithArtifactByTask.get(a.taskId) ?? new Set<string>();
+          set.add(a.stageColumnId);
+          stageColsWithArtifactByTask.set(a.taskId, set);
+        }
+      } else if (a.workId) {
+        worksWithArtifact.add(a.workId);
+      }
+    }
 
     const includedWsIds = wsRows
       .filter((w) => classifyWorksheet(w.name, w.kind) !== 'excluded')
@@ -1014,9 +1054,12 @@ export class WorkloadEngine {
       const work = task.workId ? workById.get(task.workId) : undefined;
       const effPub =
         isArchive || task.publishStatus === 'published' || work?.publishStatus === 'published';
-      if (!effPub) continue;
-
       const snap = snapshotByTaskId.get(task.id);
+      const hasArtifact =
+        tasksWithArtifact.has(task.id) ||
+        (task.workId ? worksWithArtifact.has(task.workId) : false);
+      if (!effPub && !hasArtifact && !snap?.manualOverride) continue;
+
       const category = snap?.category ?? classifyWorksheet(ws.name, ws.kind);
       if (category === 'excluded') continue;
 
@@ -1043,7 +1086,22 @@ export class WorkloadEngine {
       };
 
       if (!isArchive) {
-        for (const sc of cellsByTask.get(task.id) ?? []) {
+        const taskCells = cellsByTask.get(task.id) ?? [];
+        const mountedStageCols = stageColsWithArtifactByTask.get(task.id);
+        const hasStageScopedQualification =
+          !effPub &&
+          taskCells.some(
+            (c) =>
+              c.assignees.length > 0 && (c.status === 'done' || mountedStageCols?.has(c.columnId)),
+          );
+        for (const sc of taskCells) {
+          if (
+            hasStageScopedQualification &&
+            sc.status !== 'done' &&
+            !mountedStageCols?.has(sc.columnId)
+          ) {
+            continue;
+          }
           const col = colById.get(sc.columnId);
           if (!col) continue;
           const st = mapStageColumnToStandard(category, col.name);

@@ -4368,13 +4368,34 @@ export function WorksheetCanvasGrid(props: WorksheetCanvasGridProps) {
                 initialStatus={
                   targetWork ? targetWork.publishStatus : activePopoverTask.publishStatus
                 }
-                initialDate={targetWork ? targetWork.publishedAt : activePopoverTask.publishedAt}
-                initialUrl={targetWork ? targetWork.publishUrl : activePopoverTask.publishUrl}
-                onSave={(patch) =>
-                  targetWork
-                    ? onPatchWork(targetWork.id, patch)
-                    : onPatchTask(activePopoverTask.id, patch, undefined, true)
+                initialDate={
+                  activePopoverTask.publishedAt ?? (targetWork ? targetWork.publishedAt : null)
                 }
+                initialUrl={
+                  activePopoverTask.publishUrl ?? (targetWork ? targetWork.publishUrl : null)
+                }
+                onSave={async (patch) => {
+                  if (targetWork) {
+                    if (
+                      patch.publishStatus !== undefined &&
+                      patch.publishStatus !== targetWork.publishStatus
+                    ) {
+                      await onPatchWork(targetWork.id, { publishStatus: patch.publishStatus });
+                    }
+                    const taskChanges: Record<string, unknown> = {};
+                    if (patch.publishedAt !== undefined) {
+                      taskChanges.publishedAt = patch.publishedAt;
+                    }
+                    if (patch.publishUrl !== undefined) {
+                      taskChanges.publishUrl = patch.publishUrl;
+                    }
+                    if (Object.keys(taskChanges).length > 0) {
+                      await onPatchTask(activePopoverTask.id, taskChanges, undefined, true);
+                    }
+                  } else {
+                    await onPatchTask(activePopoverTask.id, patch, undefined, true);
+                  }
+                }}
                 onClose={() => {
                   onSetEditingFocus(activePopoverTask.id, 'publish', false);
                   setActivePopover(null);

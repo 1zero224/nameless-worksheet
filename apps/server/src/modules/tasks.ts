@@ -602,12 +602,7 @@ export function registerTaskRoutes(app: FastifyInstance, deps: { db: Db; bus: Ev
             resolvedWork = resolved.work;
           }
 
-          if (
-            nextWorkId !== null &&
-            (changes.publishStatus !== undefined ||
-              changes.publishedAt !== undefined ||
-              changes.publishUrl !== undefined)
-          ) {
+          if (nextWorkId !== null && changes.publishStatus !== undefined) {
             throw new AppError(
               'VALIDATION_FAILED',
               '归属作品的任务由所属作品统一管理发布状态，请在作品横幅中修改',
@@ -627,7 +622,8 @@ export function registerTaskRoutes(app: FastifyInstance, deps: { db: Db; bus: Ev
           const nextTitle = changes.title ?? existing.title;
           const nextDivisionNote = changes.divisionNote ?? existing.divisionNote;
           const nextPriority = changes.priority ?? existing.priority;
-          // 移入作品时清空任务自身发布字段；移出作品时继承原作品发布状态；独立任务沿用自身字段
+          // 移入作品时清空任务自身发布状态（统一由作品管理），但保留或允许单独维护子任务自身的发布日期与发布链接；
+          // 移出作品时继承原作品发布状态，日期/链接优先保留子任务自身值，空时回退原作品值
           const nextPublishStatus =
             nextWorkId !== null
               ? 'unpublished'
@@ -637,21 +633,17 @@ export function registerTaskRoutes(app: FastifyInstance, deps: { db: Db; bus: Ev
                   ? prevWorkRow.publishStatus
                   : existing.publishStatus;
           const nextPublishedAt =
-            nextWorkId !== null
-              ? null
-              : changes.publishedAt !== undefined
-                ? changes.publishedAt
-                : prevWorkRow
-                  ? prevWorkRow.publishedAt
-                  : existing.publishedAt;
+            changes.publishedAt !== undefined
+              ? changes.publishedAt
+              : prevWorkRow && nextWorkId === null
+                ? (existing.publishedAt ?? prevWorkRow.publishedAt)
+                : existing.publishedAt;
           const nextPublishUrl =
-            nextWorkId !== null
-              ? null
-              : changes.publishUrl !== undefined
-                ? changes.publishUrl
-                : prevWorkRow
-                  ? prevWorkRow.publishUrl
-                  : existing.publishUrl;
+            changes.publishUrl !== undefined
+              ? changes.publishUrl
+              : prevWorkRow && nextWorkId === null
+                ? (existing.publishUrl ?? prevWorkRow.publishUrl)
+                : existing.publishUrl;
           const nextCustomValues: Record<string, string | null> = {
             ...(existing.customValues ?? {}),
           };

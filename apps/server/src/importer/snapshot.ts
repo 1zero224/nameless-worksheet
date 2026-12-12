@@ -219,8 +219,8 @@ export async function exportProjectSnapshot(db: Db, projectId: string): Promise<
           title: t.title,
           divisionNote: t.divisionNote,
           publishStatus: workRow ? workRow.publishStatus : t.publishStatus,
-          publishedAt: workRow ? workRow.publishedAt : t.publishedAt,
-          publishUrl: workRow ? workRow.publishUrl : t.publishUrl,
+          publishedAt: t.publishedAt ?? (workRow ? workRow.publishedAt : null),
+          publishUrl: t.publishUrl ?? (workRow ? workRow.publishUrl : null),
           customValues: namedCustom,
           stageCells,
         };
