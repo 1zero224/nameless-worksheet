@@ -702,24 +702,24 @@ export class WorkloadEngine {
     } else if (category === 'comic') {
       if (pageCount <= 0) missingReasons.push('缺动态链接或图片附件算张数');
     } else if (category === 'magazine') {
-      if (
-        (activeStages.has('trans') || activeStages.has('proof')) &&
-        cnChars <= 0 &&
-        jpChars <= 0
-      ) {
+      const hasDocChars = cnChars > 0 || jpChars > 0;
+      if ((activeStages.has('trans') || activeStages.has('proof')) && !hasDocChars) {
         missingReasons.push('缺文稿(.docx/.txt)算日中字数');
       }
       if (activeStages.has('typeset') && pageCount <= 0) {
-        missingReasons.push('缺嵌字图包/页码算张数');
+        if (!hasDocChars) {
+          missingReasons.push('缺嵌字图包/页码算张数');
+        } else {
+          evidence.push('嵌字页数待补（已计文稿字数）');
+        }
       }
     } else if (category === 'song') {
-      if (durationSec <= 0) missingReasons.push('缺歌曲时长（缺发布链接或带时间字幕）');
-      if (
-        (activeStages.has('trans') || activeStages.has('proof')) &&
-        cnChars <= 0 &&
-        jpChars <= 0
-      ) {
+      const hasLyrics = cnChars > 0 || jpChars > 0;
+      if ((activeStages.has('trans') || activeStages.has('proof')) && !hasLyrics) {
         missingReasons.push('缺歌词附件算日中字数');
+      }
+      if (!hasLyrics && durationSec <= 0) {
+        missingReasons.push('缺歌曲时长（缺发布链接或带时间字幕）');
       }
     } else if (category === 'weekly') {
       evidence.push('已发布周报: 1篇');
