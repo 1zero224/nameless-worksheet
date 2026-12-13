@@ -25,6 +25,7 @@ import {
 import {
   classifyWorksheet,
   isArchiveFreeWorksheet,
+  isArchiveLegendRow,
   isImageFilename,
   mapStageColumnToStandard,
   parseAssText,
@@ -33,6 +34,7 @@ import {
   parsePlainText,
   parseSrtText,
   parseTitlePageRange,
+  parseTitleTimeRangeSec,
   parseZipImageCount,
   type StandardWorkloadStage,
   splitFreeTextNames,
@@ -55,6 +57,7 @@ interface ParsedAttachment {
   jpChars: number;
   durationSec: number;
   imageCount: number;
+  fromWork: boolean;
 }
 
 interface AssigneeIdentity {
@@ -193,7 +196,6 @@ export class WorkloadEngine {
     projectId: string,
     taskId: string,
     workId: string | null,
-    workTaskCount: number,
   ): Promise<ParsedAttachment[]> {
     const taskArts = await this.#db
       .select()
@@ -207,7 +209,8 @@ export class WorkloadEngine {
       );
 
     let arts = taskArts;
-    if (arts.length === 0 && workId && workTaskCount === 1) {
+    let fromWork = false;
+    if (arts.length === 0 && workId) {
       arts = await this.#db
         .select()
         .from(schema.artifacts)
@@ -219,6 +222,7 @@ export class WorkloadEngine {
             isNull(schema.artifacts.deletedAt),
           ),
         );
+      fromWork = arts.length > 0;
     }
 
     if (arts.length === 0) return [];
@@ -278,6 +282,7 @@ export class WorkloadEngine {
           jpChars: 0,
           durationSec: 0,
           imageCount: 1,
+          fromWork,
         });
         continue;
       }
@@ -296,16 +301,16 @@ export class WorkloadEngine {
       try {
         if (ext === '.ass') {
           const r = parseAssText(buf.toString('utf8'));
-          parsed.push({ filename, ext, ...r, imageCount: 0 });
+          parsed.push({ filename, ext, ...r, imageCount: 0, fromWork });
         } else if (ext === '.srt') {
           const r = parseSrtText(buf.toString('utf8'));
-          parsed.push({ filename, ext, ...r, imageCount: 0 });
+          parsed.push({ filename, ext, ...r, imageCount: 0, fromWork });
         } else if (ext === '.txt') {
           const r = parsePlainText(buf.toString('utf8'));
-          parsed.push({ filename, ext, ...r, durationSec: 0, imageCount: 0 });
+          parsed.push({ filename, ext, ...r, durationSec: 0, imageCount: 0, fromWork });
         } else if (ext === '.docx') {
           const r = parseDocxBuffer(buf);
-          parsed.push({ filename, ext, ...r, durationSec: 0, imageCount: 0 });
+          parsed.push({ filename, ext, ...r, durationSec: 0, imageCount: 0, fromWork });
         } else if (ext === '.zip') {
           const count = parseZipImageCount(buf);
           if (count > 0) {
@@ -316,6 +321,7 @@ export class WorkloadEngine {
               jpChars: 0,
               durationSec: 0,
               imageCount: count,
+              fromWork,
             });
           }
         }
@@ -389,6 +395,14 @@ export class WorkloadEngine {
     }
 
     const isArchive = isArchiveFreeWorksheet(ws.name);
+    if (isArchive && isArchiveLegendRow(task.title, task.customValues)) {
+      if (existing) {
+        await this.#db
+          .delete(schema.taskWorkloadSnapshots)
+          .where(eq(schema.taskWorkloadSnapshots.taskId, taskId));
+      }
+      return { status: 'removed' };
+    }
     const work = task.workId
       ? ((await this.#db.select().from(schema.works).where(eq(schema.works.id, task.workId)))[0] ??
         null)
@@ -412,12 +426,7 @@ export class WorkloadEngine {
       workTaskCount = Math.max(1, siblings.length);
     }
 
-    const attachments = await this.#parseMountedAttachments(
-      projectId,
-      task.id,
-      work?.id ?? null,
-      workTaskCount,
-    );
+    const attachments = await this.#parseMountedAttachments(projectId, task.id, work?.id ?? null);
 
     // 统计与发布状态解耦：只要已发布（含留念表）或挂载了有效附件（含未发布/已搁置），均纳入统计
     if (!effPublished && attachments.length === 0) {
@@ -470,11 +479,11 @@ export class WorkloadEngine {
     const textAttachments = attachments.filter((a) =>
       ['.ass', '.srt', '.txt', '.docx'].includes(a.ext),
     );
-    if (textAttachments.length > 1) {
+    if (textAttachments.length > 1 && (category === 'magazine' || category === 'song')) {
       aiReasons.push(`多候选附件(${textAttachments.length}个)需确认终稿`);
     }
     if (ws.name === '总集篇') {
-      aiReasons.push('总集篇新内容片段需确认新增时长与字数');
+      aiReasons.push('总集篇新内容片段需确认新增时长');
     }
     const allNotes = `${task.divisionNote ?? ''} ${stageNotes.join(' ')}`.trim();
     if (
@@ -526,10 +535,10 @@ export class WorkloadEngine {
     }
 
     // Aggregate attachment metrics
-    let subCnChars = 0;
     let docCnChars = 0;
     let docJpChars = 0;
     let artDurationSec = 0;
+    let artDurationFromWork = false;
     let artImageCount = 0;
 
     const selectedTextAttachment =
@@ -540,13 +549,21 @@ export class WorkloadEngine {
 
     for (const a of chosenTextAttachments) {
       if (a.ext === '.ass' || a.ext === '.srt') {
-        subCnChars = Math.max(subCnChars, a.cnChars);
-        docCnChars = Math.max(docCnChars, a.cnChars);
-        docJpChars = Math.max(docJpChars, a.jpChars);
-        artDurationSec = Math.max(artDurationSec, a.durationSec);
-        evidence.push(
-          `字幕附件[${a.filename}]: ${a.cnChars}中字/${(a.durationSec / 60).toFixed(1)}分`,
-        );
+        if (category === 'magazine' || category === 'song') {
+          docCnChars = Math.max(docCnChars, a.cnChars);
+          docJpChars = Math.max(docJpChars, a.jpChars);
+        }
+        if (a.durationSec > artDurationSec) {
+          artDurationSec = a.durationSec;
+          artDurationFromWork = a.fromWork;
+        }
+        if (category === 'av') {
+          evidence.push(`字幕附件[${a.filename}]: ${(a.durationSec / 60).toFixed(1)}分`);
+        } else {
+          evidence.push(
+            `字幕附件[${a.filename}]: ${a.jpChars}日/${a.cnChars}中/${(a.durationSec / 60).toFixed(1)}分`,
+          );
+        }
       } else {
         docCnChars = Math.max(docCnChars, a.cnChars);
         docJpChars = Math.max(docJpChars, a.jpChars);
@@ -566,9 +583,7 @@ export class WorkloadEngine {
     // Duration extraction
     const durCol = cols.find((c) => c.name === '时长');
     const rawDurVal = durCol ? customValues[durCol.id] : null;
-    const titleRangeSec = /\d+:\d{1,2}:\d{1,2}\s*[-~～–—]+\s*\d+:\d{1,2}:\d{1,2}/.test(task.title)
-      ? parseDurationSec(task.title)
-      : 0;
+    const titleRangeSec = parseTitleTimeRangeSec(task.title);
 
     let durationSec = 0;
     if (titleRangeSec > 0) {
@@ -577,23 +592,57 @@ export class WorkloadEngine {
     } else if (rawDurVal && parseDurationSec(rawDurVal) > 0) {
       durationSec = parseDurationSec(rawDurVal);
       evidence.push(`时长列[${rawDurVal}]: ${(durationSec / 60).toFixed(1)}分`);
-    } else if (artDurationSec > 0) {
-      durationSec = artDurationSec;
-      evidence.push(`字幕时间戳: ${(durationSec / 60).toFixed(1)}分`);
-    } else if (this.#config.workloadFetchExternal && (category === 'av' || category === 'song')) {
-      const bvid = extractBvid(effUrl);
-      if (bvid) {
-        const bvSec = await fetchBiliVideoDurationSec(bvid);
-        if (bvSec && bvSec > 0) {
-          if (work && !task.publishUrl?.trim() && workTaskCount > 1) {
-            durationSec = Math.round(bvSec / workTaskCount);
-            evidence.push(
-              `作品B站(${bvid})均分/${workTaskCount}段: ${(durationSec / 60).toFixed(1)}分`,
-            );
-          } else {
-            durationSec = bvSec;
-            evidence.push(`B站视频(${bvid}): ${(durationSec / 60).toFixed(1)}分`);
+    } else {
+      // 独立视频优先取 B 站视频真实时长（避免片头空镜/遮罩占位导致字幕时长失真）；
+      // 若多个任务共用同一个合集 BV，优先取各自任务级字幕有效时长，无字幕时按同 BV 任务数均分
+      let bvSec: number | null = null;
+      let bvid: string | null = null;
+      let sameBvidCount = 1;
+      if (this.#config.workloadFetchExternal && (category === 'av' || category === 'song')) {
+        bvid = extractBvid(effUrl);
+        if (bvid) {
+          bvSec = await fetchBiliVideoDurationSec(bvid);
+          if (bvSec && bvSec > 0) {
+            const wsTasks = await this.#db
+              .select({ id: schema.tasks.id, publishUrl: schema.tasks.publishUrl })
+              .from(schema.tasks)
+              .where(
+                and(
+                  eq(schema.tasks.projectId, projectId),
+                  eq(schema.tasks.worksheetId, task.worksheetId),
+                  isNull(schema.tasks.deletedAt),
+                ),
+              );
+            const shared = wsTasks.filter(
+              (t) => t.publishUrl && extractBvid(t.publishUrl) === bvid,
+            ).length;
+            if (shared > sameBvidCount) {
+              sameBvidCount = shared;
+            }
           }
+        }
+      }
+
+      const isSharedCollectionBv =
+        (work && !task.publishUrl?.trim() && workTaskCount > 1) || sameBvidCount > 1;
+
+      if (bvSec && bvSec > 0 && !isSharedCollectionBv) {
+        durationSec = bvSec;
+        evidence.push(`B站视频(${bvid}): ${(durationSec / 60).toFixed(1)}分`);
+      } else if (artDurationSec > 0 && !artDurationFromWork) {
+        durationSec = artDurationSec;
+        evidence.push(`字幕时间戳: ${(durationSec / 60).toFixed(1)}分`);
+      } else if (bvSec && bvSec > 0 && isSharedCollectionBv) {
+        const divisor = Math.max(sameBvidCount, workTaskCount, 1);
+        durationSec = Math.round(bvSec / divisor);
+        evidence.push(`合集B站(${bvid})均分/${divisor}段: ${(durationSec / 60).toFixed(1)}分`);
+      } else if (artDurationSec > 0) {
+        if (artDurationFromWork && workTaskCount > 1) {
+          durationSec = Math.round(artDurationSec / workTaskCount);
+          evidence.push(`作品全场字幕均分/${workTaskCount}段: ${(durationSec / 60).toFixed(1)}分`);
+        } else {
+          durationSec = artDurationSec;
+          evidence.push(`字幕时间戳: ${(durationSec / 60).toFixed(1)}分`);
         }
       }
     }
@@ -643,16 +692,13 @@ export class WorkloadEngine {
       }
     }
 
-    const cnChars = category === 'av' ? subCnChars : docCnChars;
+    const cnChars = category === 'magazine' || category === 'song' ? docCnChars : 0;
     const jpChars = category === 'magazine' || category === 'song' ? docJpChars : 0;
 
     if (activeStages.size === 0) {
       missingReasons.push('工序格无负责人');
     } else if (category === 'av') {
-      if (durationSec <= 0) missingReasons.push('无时长（缺发布链接或字幕附件）');
-      if ((activeStages.has('trans') || activeStages.has('proof')) && cnChars <= 0) {
-        missingReasons.push('缺定稿字幕(.ass/.srt)算中文字数');
-      }
+      if (durationSec <= 0) missingReasons.push('无时长（缺发布链接、时长列或字幕附件）');
     } else if (category === 'comic') {
       if (pageCount <= 0) missingReasons.push('缺动态链接或图片附件算张数');
     } else if (category === 'magazine') {
@@ -1011,9 +1057,7 @@ export class WorkloadEngine {
           displayName: id.displayName,
           avTimingMin: 0,
           avTransMin: 0,
-          avTransCnChars: 0,
           avProofMin: 0,
-          avProofCnChars: 0,
           avPostMin: 0,
           comicTransPages: 0,
           comicTransPieces: 0,
@@ -1051,6 +1095,7 @@ export class WorkloadEngine {
       const ws = wsById.get(task.worksheetId);
       if (!ws) continue;
       const isArchive = isArchiveFreeWorksheet(ws.name);
+      if (isArchive && isArchiveLegendRow(task.title, task.customValues)) continue;
       const work = task.workId ? workById.get(task.workId) : undefined;
       const effPub =
         isArchive || task.publishStatus === 'published' || work?.publishStatus === 'published';
@@ -1153,7 +1198,6 @@ export class WorkloadEngine {
 
       // Aggregate per person
       const exactMin = durationSec / 60;
-      const transMin = ws.name === '总集篇' && cnChars === 0 ? 0 : exactMin;
 
       for (const [st, people] of stageAssigneesByStd.entries()) {
         const n = people.length;
@@ -1162,15 +1206,9 @@ export class WorkloadEngine {
           const agg = getOrCreatePerson(p);
           if (category === 'av') {
             if (st === 'timing') agg.avTimingMin += exactMin / n;
-            else if (st === 'trans') {
-              agg.avTransMin += transMin / n;
-              agg.avTransCnChars += cnChars / n;
-            } else if (st === 'proof') {
-              agg.avProofMin += transMin / n;
-              agg.avProofCnChars += cnChars / n;
-            } else if (st === 'post') {
-              agg.avPostMin += exactMin / n;
-            }
+            else if (st === 'trans') agg.avTransMin += exactMin / n;
+            else if (st === 'proof') agg.avProofMin += exactMin / n;
+            else if (st === 'post') agg.avPostMin += exactMin / n;
           } else if (category === 'comic') {
             if (st === 'trans') {
               agg.comicTransPages += pageCount / n;
@@ -1246,9 +1284,7 @@ export class WorkloadEngine {
         ...p,
         avTimingMin: round1(p.avTimingMin),
         avTransMin: round1(p.avTransMin),
-        avTransCnChars: Math.round(p.avTransCnChars),
         avProofMin: round1(p.avProofMin),
-        avProofCnChars: Math.round(p.avProofCnChars),
         avPostMin: round1(p.avPostMin),
         comicTransPages: round1(p.comicTransPages),
         comicProofPages: round1(p.comicProofPages),

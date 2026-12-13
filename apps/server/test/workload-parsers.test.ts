@@ -59,6 +59,19 @@ describe('workload parsers', () => {
     expect(res.jpChars).toBe(7); // こんにちは世界(7)
   });
 
+  it('ignores ASS vector drawing lines and 1-hour mask/title placeholder timestamps', () => {
+    const ass = [
+      '[Events]',
+      'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+      'Dialogue: 0,0:00:00.00,1:00:00.00,遮罩-gbc,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100 0 100',
+      'Dialogue: 0,0:00:00.00,1:00:00.00,遮罩-gbc,,0,0,0,,理名养成记录第六期',
+      'Dialogue: 0,0:00:06.05,0:00:35.54,Default,,0,0,0,,真正对白正文',
+    ].join('\n');
+    const res = parseAssText(ass);
+    expect(res.durationSec).toBe(36);
+    expect(res.cnChars).toBe(15); // 理名养成记录第六期(9) + 真正对白正文(6)
+  });
+
   it('parses SRT subtitles accurately', () => {
     const srt = [
       '1',
