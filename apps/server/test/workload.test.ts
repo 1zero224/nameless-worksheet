@@ -1,6 +1,12 @@
 import type { WorkloadSummaryResponse } from '@nw/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  isArchiveLegendRow,
+  parseDurationSec,
+  parseTitleTimeRangeSec,
+  splitFreeTextNames,
+} from '../src/workload/parsers.js';
+import {
   createTestEnv,
   createTwoProjects,
   type SeededProject,
@@ -276,15 +282,13 @@ describe('事件驱动工作量自动统计（/api/workload/*）', () => {
     expect(adminStats).toBeDefined();
     expect(userStats).toBeDefined();
 
-    // 时轴 10 分钟；翻译 2 人均分各 5 分钟 / 10 中字；周报同人两列只计 1 篇
+    // 时轴 10 分钟；翻译 2 人均分各 5 分钟（音视频类不统计字数）；周报同人两列只计 1 篇
     expect(adminStats?.avTimingMin).toBe(10);
     expect(adminStats?.avTransMin).toBe(5);
-    expect(adminStats?.avTransCnChars).toBe(10);
     expect(adminStats?.weeklyPieces).toBe(1);
 
     // 后期 + 压制同一人去重，只计 10 分钟（而非 20 分钟）
     expect(userStats?.avTransMin).toBe(5);
-    expect(userStats?.avTransCnChars).toBe(10);
     expect(userStats?.avPostMin).toBe(10);
 
     // 8. 手动修正锁定 & 解除恢复自动解析
@@ -321,7 +325,7 @@ describe('事件驱动工作量自动统计（/api/workload/*）', () => {
     const avItem = afterReset.tasks.find((t) => t.taskId === taskId);
     expect(avItem?.status).toBe('auto_ok');
     expect(avItem?.durationSec).toBe(600);
-    expect(avItem?.cnChars).toBe(20);
+    expect(avItem?.cnChars).toBe(0);
 
     // 9. 项目隔离：projectB 看不到 projectA 的数据
     const bSummary = (
@@ -456,13 +460,211 @@ describe('事件驱动工作量自动统计（/api/workload/*）', () => {
     expect(summary.overview.totalTasks).toBe(1);
     expect(summary.tasks[0]?.taskId).toBe(shelvedTask.id);
     expect(summary.tasks[0]?.durationSec).toBe(300);
-    expect(summary.tasks[0]?.cnChars).toBe(10);
+    expect(summary.tasks[0]?.cnChars).toBe(0);
 
     const adminStats = summary.people.find((p) => p.userId === projectB.admin.id);
     const userStats = summary.people.find((p) => p.userId === projectB.user.id);
     expect(adminStats?.avTransMin).toBe(5);
-    expect(adminStats?.avTransCnChars).toBe(10);
     // 校对仅 todo 且未挂文件，不应被提前计入
     expect(userStats).toBeUndefined();
+  });
+
+  it('解析器兼容全角冒号/英文时长/留念表图例行，且歌曲类保留字数、多段共用作品级总轴按段均分', async () => {
+    // 1. 解析器单测
+    expect(parseTitleTimeRangeSec('P1 0：00：00 - 0：19：58')).toBe(1198);
+    expect(parseTitleTimeRangeSec('P1 00：00 - 05：00')).toBe(300);
+    expect(parseDurationSec('22min25s')).toBe(1345);
+    expect(parseDurationSec('28m')).toBe(1680);
+    expect(parseDurationSec('0:00-13:00')).toBe(780);
+    expect(splitFreeTextNames('不用翻')).toEqual([]);
+    expect(splitFreeTextNames('甘甘 7.3')).toEqual(['甘甘']);
+    expect(isArchiveLegendRow('注：绿色为已经发布')).toBe(true);
+    expect(isArchiveLegendRow('以下为已发布视频')).toBe(true);
+
+    // 2. 歌曲类保留日中字数 + 时长
+    const songWs = (
+      await env.app.inject({
+        method: 'POST',
+        url: '/api/worksheets',
+        headers: headers(projectB.admin.cookie),
+        payload: { name: '歌曲翻译', color: 'emerald', template: 'blank' },
+      })
+    ).json();
+    const songTransCol = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${songWs.worksheet.id}/columns`,
+        headers: headers(projectB.admin.cookie),
+        payload: { name: '全曲翻译', type: 'stage' },
+      })
+    ).json();
+    const songTask = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${songWs.worksheet.id}/tasks`,
+        headers: headers(projectB.admin.cookie),
+        payload: { title: '名もなき何もかも' },
+      })
+    ).json();
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${songTask.id}/stages/${songTransCol.id}`,
+      headers: headers(projectB.admin.cookie),
+      payload: {
+        assignees: [{ type: 'user', userId: projectB.admin.id }],
+        status: 'done',
+        baseRevision: 0,
+      },
+    });
+    const songAssBuf = Buffer.from(
+      '[Events]\nDialogue: 0,0:00:00.00,0:03:00.00,Default,,0,0,0,,あいうえお\nDialogue: 0,0:00:00.00,0:03:00.00,Default,,0,0,0,,皆无其名测试\n',
+      'utf8',
+    );
+    const songUp = (
+      await env.app.inject({
+        method: 'POST',
+        url: '/api/uploads/sessions',
+        headers: headers(projectB.admin.cookie),
+        payload: {
+          mode: 'create_artifact',
+          scope: { kind: 'task', taskId: songTask.id },
+          name: 'song_lyrics.ass',
+          filename: 'song_lyrics.ass',
+          sizeBytes: songAssBuf.length,
+          mimeType: 'text/plain',
+          idempotencyKey: 'workload-test-song-ass-0001',
+        },
+      })
+    ).json();
+    await fetch(songUp.singlePutUrl, {
+      method: 'PUT',
+      headers: { 'content-type': songUp.mimeType },
+      body: songAssBuf,
+    });
+    await env.app.inject({
+      method: 'POST',
+      url: `/api/uploads/sessions/${songUp.sessionId}/complete`,
+      headers: headers(projectB.admin.cookie),
+      payload: {},
+    });
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${songTask.id}`,
+      headers: headers(projectB.admin.cookie),
+      payload: { changes: { publishStatus: 'published' } },
+    });
+
+    // 3. 作品级全场 .ass 被 2 条分段任务共用：一条带标题时间段，一条无时间段按段数均分
+    const concertWs = (
+      await env.app.inject({
+        method: 'POST',
+        url: '/api/worksheets',
+        headers: headers(projectB.admin.cookie),
+        payload: { name: '长视频全熟', color: 'sky', template: 'standard_video' },
+      })
+    ).json();
+    const concertCols = new Map<string, string>(
+      concertWs.columns.map((c: { id: string; name: string }) => [c.name, c.id]),
+    );
+    const concertTransColId = concertCols.get('翻译');
+    expect(concertTransColId).toBeDefined();
+    const work = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${concertWs.worksheet.id}/works`,
+        headers: headers(projectB.admin.cookie),
+        payload: { name: '3rd专场演唱会' },
+      })
+    ).json();
+    const seg1 = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${concertWs.worksheet.id}/tasks`,
+        headers: headers(projectB.admin.cookie),
+        payload: { title: 'P1 00：00 - 10：00', workId: work.id },
+      })
+    ).json();
+    const seg2 = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${concertWs.worksheet.id}/tasks`,
+        headers: headers(projectB.admin.cookie),
+        payload: { title: '开场视频', workId: work.id },
+      })
+    ).json();
+    for (const seg of [seg1, seg2]) {
+      await env.app.inject({
+        method: 'PATCH',
+        url: `/api/tasks/${seg.id}/stages/${concertTransColId}`,
+        headers: headers(projectB.admin.cookie),
+        payload: {
+          assignees: [{ type: 'user', userId: projectB.user.id }],
+          status: 'done',
+          baseRevision: 0,
+        },
+      });
+    }
+    const workAssBuf = Buffer.from(
+      '[Events]\nDialogue: 0,0:00:00.00,0:30:00.00,Default,,0,0,0,,全场字幕测试\n',
+      'utf8',
+    );
+    const workUp = (
+      await env.app.inject({
+        method: 'POST',
+        url: '/api/uploads/sessions',
+        headers: headers(projectB.admin.cookie),
+        payload: {
+          mode: 'create_artifact',
+          scope: { kind: 'work', workId: work.id },
+          name: '3rd_full.ass',
+          filename: '3rd_full.ass',
+          sizeBytes: workAssBuf.length,
+          mimeType: 'text/plain',
+          idempotencyKey: 'workload-test-work-ass-0001',
+        },
+      })
+    ).json();
+    await fetch(workUp.singlePutUrl, {
+      method: 'PUT',
+      headers: { 'content-type': workUp.mimeType },
+      body: workAssBuf,
+    });
+    await env.app.inject({
+      method: 'POST',
+      url: `/api/uploads/sessions/${workUp.sessionId}/complete`,
+      headers: headers(projectB.admin.cookie),
+      payload: {},
+    });
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/works/${work.id}`,
+      headers: headers(projectB.admin.cookie),
+      payload: { publishStatus: 'published' },
+    });
+
+    await env.app.ctx.workloadEngine.flush();
+
+    const summary = (
+      await env.app.inject({
+        method: 'GET',
+        url: '/api/workload/summary',
+        headers: headers(projectB.admin.cookie, false),
+      })
+    ).json() as WorkloadSummaryResponse;
+
+    const songItem = summary.tasks.find((t) => t.taskId === songTask.id);
+    expect(songItem?.status).toBe('auto_ok');
+    expect(songItem?.durationSec).toBe(180);
+    expect(songItem?.jpChars).toBe(5);
+    expect(songItem?.cnChars).toBe(6);
+
+    const seg1Item = summary.tasks.find((t) => t.taskId === seg1.id);
+    const seg2Item = summary.tasks.find((t) => t.taskId === seg2.id);
+    expect(seg1Item?.status).toBe('auto_ok');
+    expect(seg1Item?.durationSec).toBe(600); // 标题时间段 00：00 - 10：00
+    expect(seg1Item?.cnChars).toBe(0);
+    expect(seg2Item?.status).toBe('auto_ok');
+    expect(seg2Item?.durationSec).toBe(900); // 作品全场 30 分钟 / 2 段 = 15 分钟
+    expect(seg2Item?.cnChars).toBe(0);
   });
 });

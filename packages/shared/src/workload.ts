@@ -48,9 +48,7 @@ export interface PersonWorkloadSummaryDto {
   displayName: string;
   avTimingMin: number;
   avTransMin: number;
-  avTransCnChars: number;
   avProofMin: number;
-  avProofCnChars: number;
   avPostMin: number;
   comicTransPages: number;
   comicTransPieces: number;
