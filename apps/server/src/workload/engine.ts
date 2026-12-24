@@ -60,10 +60,42 @@ interface ParsedAttachment {
   fromWork: boolean;
 }
 
-interface AssigneeIdentity {
+export interface AssigneeIdentity {
   personKey: string;
   userId: string | null;
   displayName: string;
+}
+
+/**
+ * 安全解析 stage_cells.assignees 中的单条负责人记录：
+ * - 兼容合法 { type: 'user', userId } 与包含非空字符串 name 的记录（含历史 { kind: 'text', name }）
+ * - 对 null、非对象、缺 userId、或非 type==='user' 且缺有效字符串 name 的脏数据（如 { kind: 'user' }）返回 null，绝不抛 500
+ */
+export function resolveAssigneeIdentity(
+  raw: unknown,
+  userById: ReadonlyMap<string, string>,
+  userIdByName: ReadonlyMap<string, string>,
+): AssigneeIdentity | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as { type?: unknown; userId?: unknown; name?: unknown };
+  if (rec.type === 'user') {
+    if (typeof rec.userId !== 'string') return null;
+    const userId = rec.userId.trim();
+    if (!userId) return null;
+    const displayName = userById.get(userId) ?? userId;
+    return { personKey: `u:${userId}`, userId, displayName };
+  }
+  if (typeof rec.name === 'string') {
+    const name = rec.name.trim();
+    if (!name) return null;
+    const matchedUid = userIdByName.get(name) ?? null;
+    return {
+      personKey: matchedUid ? `u:${matchedUid}` : `t:${name}`,
+      userId: matchedUid,
+      displayName: name,
+    };
+  }
+  return null;
 }
 
 export class WorkloadEngine {
@@ -678,7 +710,7 @@ export class WorkloadEngine {
     if (!isArchive) {
       for (const sc of cells) {
         const col = colById.get(sc.columnId);
-        if (!col || sc.assignees.length === 0) continue;
+        if (!col || !Array.isArray(sc.assignees) || sc.assignees.length === 0) continue;
         const st = mapStageColumnToStandard(category, col.name);
         if (st) activeStages.add(st);
       }
@@ -1137,7 +1169,9 @@ export class WorkloadEngine {
           !effPub &&
           taskCells.some(
             (c) =>
-              c.assignees.length > 0 && (c.status === 'done' || mountedStageCols?.has(c.columnId)),
+              Array.isArray(c.assignees) &&
+              c.assignees.length > 0 &&
+              (c.status === 'done' || mountedStageCols?.has(c.columnId)),
           );
         for (const sc of taskCells) {
           if (
@@ -1151,18 +1185,16 @@ export class WorkloadEngine {
           if (!col) continue;
           const st = mapStageColumnToStandard(category, col.name);
           if (!st) continue;
-          for (const a of sc.assignees) {
-            if (a.type === 'user') {
-              const displayName = userById.get(a.userId) ?? a.userId;
-              addAssignee(st, { personKey: `u:${a.userId}`, userId: a.userId, displayName });
-            } else if (a.name.trim()) {
-              const name = a.name.trim();
-              const matchedUid = userIdByName.get(name) ?? null;
-              addAssignee(st, {
-                personKey: matchedUid ? `u:${matchedUid}` : `t:${name}`,
-                userId: matchedUid,
-                displayName: name,
-              });
+          const assignees = Array.isArray(sc.assignees) ? sc.assignees : [];
+          for (const a of assignees) {
+            const identity = resolveAssigneeIdentity(a, userById, userIdByName);
+            if (identity) {
+              addAssignee(st, identity);
+            } else {
+              this.#logger.warn(
+                { taskId: task.id, columnId: sc.columnId },
+                'skipping malformed assignee entry in workload summary',
+              );
             }
           }
         }

@@ -334,6 +334,16 @@ test.describe('阶段 2 端到端验收（V1–V14 + Teable Canvas 表格与作�
     const row2NavId = (await row2ForNav.getAttribute('data-task-row')) ?? '';
     const seg1Id = (await seg1Row.getAttribute('data-task-row')) ?? '';
     await clickCanvasCell(pageA, row2NavId, 'title');
+    await expect(pageA.getByTestId('worksheet-main-table')).toHaveAttribute(
+      'data-selected-cell',
+      `${row2NavId}:title`,
+    );
+    // 等待 Grid EditorContainer 在 rAF 中接管焦点，避免 ArrowDown 误触刚关闭的「作品操作」菜单按钮
+    await expect
+      .poll(() =>
+        pageA.evaluate(() => Boolean(document.activeElement?.closest('[data-t-grid-container]'))),
+      )
+      .toBe(true);
     await pageA.keyboard.press('ArrowDown');
     await expect(pageA.getByTestId('worksheet-main-table')).toHaveAttribute(
       'data-selected-cell',
@@ -694,20 +704,21 @@ test.describe('阶段 2 端到端验收（V1–V14 + Teable Canvas 表格与作�
   test('V8 + V9 + V10 + V11 + V14: 双端实时协同、Canvas 在线状态焦点、中文 IME 冲突浮条、断线补发与 390px 窄屏', async ({
     browser,
     request,
-  }) => {
-    const ws = await (
-      await request.post(`${ORIGIN}/api/worksheets`, {
-        headers: { cookie: userA.cookie, origin: ORIGIN },
-        data: { name: '协同压测表', color: 'violet', template: 'standard_video' },
-      })
-    ).json();
+  }, testInfo) => {
+    const wsName = `协同压测表_${testInfo.repeatEachIndex}_${testInfo.retry}_${Date.now().toString(36)}`;
+    const wsRes = await request.post(`${ORIGIN}/api/worksheets`, {
+      headers: { cookie: userA.cookie, origin: ORIGIN },
+      data: { name: wsName, color: 'violet', template: 'standard_video' },
+    });
+    expect(wsRes.ok()).toBe(true);
+    const ws = await wsRes.json();
     const wsUrl = `/worksheets/${ws.worksheet.id}`;
-    const task = await (
-      await request.post(`${ORIGIN}/api/worksheets/${ws.worksheet.id}/tasks`, {
-        headers: { cookie: userA.cookie, origin: ORIGIN },
-        data: { title: '协同初始标题', divisionNote: '初始分工' },
-      })
-    ).json();
+    const taskRes = await request.post(`${ORIGIN}/api/worksheets/${ws.worksheet.id}/tasks`, {
+      headers: { cookie: userA.cookie, origin: ORIGIN },
+      data: { title: '协同初始标题', divisionNote: '初始分工' },
+    });
+    expect(taskRes.ok()).toBe(true);
+    const task = await taskRes.json();
 
     const ctxA = await browser.newContext();
     const pageA = await ctxA.newPage();

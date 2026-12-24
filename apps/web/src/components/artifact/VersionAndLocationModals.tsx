@@ -18,6 +18,8 @@ import { ModalDialog, useToast } from '@/components/ui/overlays.js';
 import { Alert, Button, cn, Input, Label } from '@/components/ui/primitives.js';
 import { SelectField } from '@/components/ui/select.js';
 import { FileDropzone } from '@/components/upload/FileDropzone.js';
+import { UploadWarningBanner } from '@/components/upload/UploadWarningBanner.js';
+import { useUploadWarnings } from '@/components/upload/useUploadWarnings.js';
 import { useUploadManager } from '@/uploads/UploadManagerContext.js';
 
 export function CreateVersionModal({
@@ -43,6 +45,16 @@ export function CreateVersionModal({
   const [providerTouched, setProviderTouched] = useState(false);
   const [extractCode, setExtractCode] = useState('');
   const [error, setError] = useState<string | null>(null);
+
+  const uploadWarnings = useUploadWarnings({
+    enabled: open && mode === 'file' && Boolean(artifact),
+    file: selectedFile,
+    scopeKind: artifact?.scopeKind ?? 'doc',
+    worksheetId: artifact?.worksheetId ?? null,
+    taskId: artifact?.taskId ?? null,
+    stageColumnId: artifact?.stageColumnId ?? null,
+    artifactName: artifact?.name ?? null,
+  });
 
   useEffect(() => {
     if (open) {
@@ -201,6 +213,8 @@ export function CreateVersionModal({
               testId="version-file-input"
             />
 
+            <UploadWarningBanner warnings={uploadWarnings} />
+
             <div>
               <Label htmlFor="ver-note">备注（可选）</Label>
               <Input
@@ -217,8 +231,17 @@ export function CreateVersionModal({
               <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
                 取消
               </Button>
-              <Button type="submit" disabled={!selectedFile} data-testid="version-submit-btn">
-                开始上传
+              <Button
+                type="submit"
+                disabled={!selectedFile}
+                data-testid="version-submit-btn"
+                className={
+                  uploadWarnings.length > 0
+                    ? 'bg-amber-600 text-white hover:bg-amber-700 disabled:bg-amber-300'
+                    : undefined
+                }
+              >
+                {uploadWarnings.length > 0 ? '确认仍要上传' : '开始上传'}
               </Button>
             </div>
           </>
@@ -318,6 +341,16 @@ export function AttachFileToVersionModal({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const uploadWarnings = useUploadWarnings({
+    enabled: open && Boolean(target),
+    file: selectedFile,
+    scopeKind: target?.artifact.scopeKind ?? 'doc',
+    worksheetId: target?.artifact.worksheetId ?? null,
+    taskId: target?.artifact.taskId ?? null,
+    stageColumnId: target?.artifact.stageColumnId ?? null,
+    artifactName: target?.artifact.name ?? null,
+  });
+
   useEffect(() => {
     if (open) {
       setSelectedFile(null);
@@ -370,12 +403,22 @@ export function AttachFileToVersionModal({
           onError={setError}
           testId="attach-file-input"
         />
+        <UploadWarningBanner warnings={uploadWarnings} />
         <div className="flex justify-end gap-2 pt-2">
           <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
             取消
           </Button>
-          <Button type="submit" disabled={!selectedFile} data-testid="attach-file-submit-btn">
-            开始上传
+          <Button
+            type="submit"
+            disabled={!selectedFile}
+            data-testid="attach-file-submit-btn"
+            className={
+              uploadWarnings.length > 0
+                ? 'bg-amber-600 text-white hover:bg-amber-700 disabled:bg-amber-300'
+                : undefined
+            }
+          >
+            {uploadWarnings.length > 0 ? '确认仍要上传' : '开始上传'}
           </Button>
         </div>
       </form>

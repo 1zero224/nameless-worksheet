@@ -1,5 +1,8 @@
-import type { WorkloadSummaryResponse } from '@nw/shared';
+import type { Assignee, WorkloadSummaryResponse } from '@nw/shared';
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { schema } from '../src/db/index.js';
+import { resolveAssigneeIdentity } from '../src/workload/engine.js';
 import {
   isArchiveLegendRow,
   parseDurationSec,
@@ -666,5 +669,118 @@ describe('事件驱动工作量自动统计（/api/workload/*）', () => {
     expect(seg2Item?.status).toBe('auto_ok');
     expect(seg2Item?.durationSec).toBe(900); // 作品全场 30 分钟 / 2 段 = 15 分钟
     expect(seg2Item?.cnChars).toBe(0);
+  });
+
+  it('防御异常负责人数据（如 kind:"user" 或缺 name）不导致汇总接口报 500', async () => {
+    const userById = new Map([[projectA.admin.id, '管理员甲']]);
+    const userIdByName = new Map([['管理员甲', projectA.admin.id]]);
+
+    // 单元测试：resolveAssigneeIdentity
+    expect(
+      resolveAssigneeIdentity({ type: 'user', userId: projectA.admin.id }, userById, userIdByName),
+    ).toEqual({
+      personKey: `u:${projectA.admin.id}`,
+      userId: projectA.admin.id,
+      displayName: '管理员甲',
+    });
+    expect(
+      resolveAssigneeIdentity({ type: 'text', name: ' 校对乙 ' }, userById, userIdByName),
+    ).toEqual({
+      personKey: 't:校对乙',
+      userId: null,
+      displayName: '校对乙',
+    });
+    expect(
+      resolveAssigneeIdentity({ kind: 'text', name: '历史文本丙' }, userById, userIdByName),
+    ).toEqual({
+      personKey: 't:历史文本丙',
+      userId: null,
+      displayName: '历史文本丙',
+    });
+    expect(
+      resolveAssigneeIdentity({ kind: 'user', userId: projectA.admin.id }, userById, userIdByName),
+    ).toBeNull();
+    expect(resolveAssigneeIdentity({ type: 'text' }, userById, userIdByName)).toBeNull();
+    expect(
+      resolveAssigneeIdentity({ type: 'text', name: null }, userById, userIdByName),
+    ).toBeNull();
+    expect(
+      resolveAssigneeIdentity({ type: 'user', userId: '' }, userById, userIdByName),
+    ).toBeNull();
+    expect(resolveAssigneeIdentity(null, userById, userIdByName)).toBeNull();
+
+    // 集成测试：直接写入脏 JSONB 至 stage_cells 后请求 GET /api/workload/summary 仍返回 200
+    const wsRes = await env.app.inject({
+      method: 'POST',
+      url: '/api/worksheets',
+      headers: headers(projectA.admin.cookie),
+      payload: { name: '中短视频', color: 'sky', template: 'standard_video' },
+    });
+    expect(wsRes.statusCode).toBe(201);
+    const ws = wsRes.json();
+    const colsByName = new Map<string, string>(
+      ws.columns.map((c: { id: string; name: string }) => [c.name, c.id]),
+    );
+    const proofColId = colsByName.get('校对')!;
+    const task = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${ws.worksheet.id}/tasks`,
+        headers: headers(projectA.admin.cookie),
+        payload: { title: '异常负责人防御测试 00:00 - 10:00' },
+      })
+    ).json();
+
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${task.id}/stages/${proofColId}`,
+      headers: headers(projectA.admin.cookie),
+      payload: {
+        assignees: [{ type: 'user', userId: projectA.admin.id }],
+        status: 'done',
+        baseRevision: 0,
+      },
+    });
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${task.id}`,
+      headers: headers(projectA.admin.cookie),
+      payload: { changes: { publishStatus: 'published' } },
+    });
+
+    const malformedAssignees = [
+      { kind: 'user', userId: projectA.user.id },
+      { type: 'text' },
+      { type: 'text', name: null },
+      { type: 'user', userId: '' },
+      null,
+      { type: 'user', userId: projectA.admin.id },
+      { kind: 'text', name: '历史纯文本丁' },
+    ] as unknown as Assignee[];
+
+    await env.app.ctx.db
+      .update(schema.stageCells)
+      .set({ assignees: malformedAssignees })
+      .where(eq(schema.stageCells.taskId, task.id));
+
+    await env.app.ctx.workloadEngine.flush();
+
+    const summaryRes = await env.app.inject({
+      method: 'GET',
+      url: '/api/workload/summary',
+      headers: headers(projectA.admin.cookie, false),
+    });
+    expect(summaryRes.statusCode).toBe(200);
+    const summary = summaryRes.json() as WorkloadSummaryResponse;
+    const item = summary.tasks.find((t) => t.taskId === task.id);
+    expect(item).toBeDefined();
+    expect(item?.durationSec).toBe(600);
+    // 合法的 admin（10分/2=5分）与历史纯文本丁（5分）均正常计入，脏记录被安全忽略
+    expect(item?.stageAssignees.proof).toHaveLength(2);
+    expect(item?.stageAssignees.proof).toContain('历史纯文本丁');
+    const adminStats = summary.people.find((p) => p.userId === projectA.admin.id);
+    const legacyStats = summary.people.find((p) => p.displayName === '历史纯文本丁');
+    expect(adminStats?.avProofMin).toBe(5);
+    expect(legacyStats?.avProofMin).toBe(5);
   });
 });

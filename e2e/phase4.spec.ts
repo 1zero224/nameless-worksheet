@@ -572,4 +572,76 @@ test.describe('阶段 4 端到端验收（V1–V13：R2 直传、分片续传、
     expect(logs).not.toContain('X-Amz-Signature');
     expect(logs).not.toMatch(/projects\/[0-9a-f-]+\/blobs\//);
   });
+
+  test('P1 防错挂黄标提醒（疑似日文生肉 / .ass 时长偏差 > 50%）与附件层级提示（含 390×844 窄屏）', async ({
+    browser,
+    request,
+  }) => {
+    const authHdr = { cookie: userA.cookie, origin: ORIGIN };
+    const wsRes = await request.post(`${ORIGIN}/api/worksheets`, {
+      headers: authHdr,
+      data: { name: '防错挂测试表', color: 'amber', template: 'standard_video' },
+    });
+    expect(wsRes.ok()).toBe(true);
+    const ws = (await wsRes.json()) as {
+      worksheet: { id: string };
+      columns: Array<{ id: string; name: string }>;
+    };
+    const transCol = ws.columns.find((c) => c.name === '翻译');
+    if (!transCol) throw new Error('expected 翻译 stage column');
+
+    const taskRes = await request.post(`${ORIGIN}/api/worksheets/${ws.worksheet.id}/tasks`, {
+      headers: authHdr,
+      data: { title: 'Avoid Note 歌切 00:00 - 04:00' },
+    });
+    expect(taskRes.ok()).toBe(true);
+    const task = (await taskRes.json()) as { id: string };
+
+    const ctx = await browser.newContext();
+    const page = await ctx.newPage();
+    await loginViaUi(page, USER_A_LOGIN, USER_A_PW);
+    await page.goto(`/worksheets/${ws.worksheet.id}?taskId=${task.id}`);
+
+    const drawer = page.getByTestId('task-detail-drawer');
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByTestId('task-artifact-level-hint')).toContainText(
+      '文件挂在任务级即可自动计入该任务所有已完成工序',
+    );
+
+    // 1. 翻译工序上传疑似日文生肉 .txt -> 弹出黄标提醒且非阻塞可确认继续上传
+    await drawer.getByTestId(`drawer-add-stage-artifact-${transCol.id}`).click();
+    await page.getByTestId('artifact-file-input').setInputFiles({
+      name: 'raw_jp.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('これは日本語のインタビュー原文のテスト文章です。'.repeat(2), 'utf8'),
+    });
+    const jpBanner = page.getByTestId('upload-warning-banner');
+    await expect(jpBanner).toBeVisible();
+    await expect(jpBanner).toContainText('疑似日文生肉');
+    await expect(page.getByTestId('artifact-submit-btn')).toHaveText('确认仍要上传');
+    await page.getByTestId('artifact-submit-btn').click();
+    await expect(page.getByTestId('upload-stage-completed').first()).toBeVisible();
+
+    // 2. 任务级上传时长偏差 > 50% 的 .ass -> 弹出黄标提醒，并在 390×844 窄屏校验零横向溢出
+    await drawer.getByTestId('drawer-add-task-artifact').click();
+    await page.getByTestId('artifact-file-input').setInputFiles({
+      name: 'concert_full.ass',
+      mimeType: 'text/plain',
+      buffer: Buffer.from(
+        '[Events]\nDialogue: 0,0:00:00.00,1:30:00.00,Default,,0,0,0,,测试全场轴\n',
+        'utf8',
+      ),
+    });
+    const assBanner = page.getByTestId('upload-warning-banner');
+    await expect(assBanner).toBeVisible();
+    await expect(assBanner).toContainText('字幕时长偏差较大');
+    await expect(page.getByTestId('artifact-submit-btn')).toHaveText('确认仍要上传');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expectNoHorizontalOverflow(page);
+    await page.keyboard.press('Escape');
+    await expectNoHorizontalOverflow(page);
+
+    await ctx.close();
+  });
 });

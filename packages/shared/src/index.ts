@@ -9,5 +9,6 @@ export * from './share-parser.js';
 export * from './stage-assignees.js';
 export * from './task-share.js';
 export * from './upload.js';
+export * from './upload-checks.js';
 export * from './workload.js';
 export * from './worksheet.js';

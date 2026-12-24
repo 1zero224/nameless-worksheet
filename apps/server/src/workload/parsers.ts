@@ -1,5 +1,14 @@
-import type { WorkloadCategory } from '@nw/shared';
+import {
+  type CharCountResult,
+  countJpAndCnChars,
+  parseAssText,
+  parseDurationSec,
+  parseTitleTimeRangeSec,
+  type WorkloadCategory,
+} from '@nw/shared';
 import { unzipSync } from 'fflate';
+
+export { countJpAndCnChars, parseAssText, parseDurationSec, parseTitleTimeRangeSec };
 
 export type StandardWorkloadStage =
   | 'timing'
@@ -108,106 +117,6 @@ export function mapStageColumnToStandard(
   return null;
 }
 
-const KANA_RE = /[\u3040-\u309f\u30a0-\u30ff]/;
-const JP_CHAR_RE = /[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff\u3005]/g;
-const CN_CHAR_RE = /[\u4e00-\u9fff]/g;
-
-/**
- * 逐行区分日文行（含平假名/片假名）与中文行，分别统计日文字数与中文字数。
- */
-export function countJpAndCnChars(text: string): { jpChars: number; cnChars: number } {
-  let jpChars = 0;
-  let cnChars = 0;
-
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (KANA_RE.test(line)) {
-      const m = line.match(JP_CHAR_RE);
-      if (m) jpChars += m.length;
-    } else {
-      const m = line.match(CN_CHAR_RE);
-      if (m) cnChars += m.length;
-    }
-  }
-  return { jpChars, cnChars };
-}
-
-function parseAssTimestampSec(ts: string): number {
-  const m = ts.trim().match(/^(\d+):(\d{1,2}):(\d{1,2})(?:\.(\d{1,3}))?$/);
-  if (!m) return 0;
-  const h = Number(m[1]);
-  const min = Number(m[2]);
-  const sec = Number(m[3]);
-  const frac = m[4] ? Number(`0.${m[4]}`) : 0;
-  return h * 3600 + min * 60 + sec + frac;
-}
-
-export function parseAssText(text: string): {
-  cnChars: number;
-  jpChars: number;
-  durationSec: number;
-} {
-  let maxNormalEndSec = 0;
-  let maxAnyEndSec = 0;
-  const dialogueLines: string[] = [];
-
-  for (const rawLine of text.split(/\r?\n/)) {
-    if (!rawLine.startsWith('Dialogue:')) continue;
-    const body = rawLine.slice('Dialogue:'.length);
-    // Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-    let commas = 0;
-    let textStart = -1;
-    for (let i = 0; i < body.length; i++) {
-      if (body[i] === ',') {
-        commas++;
-        if (commas === 9) {
-          textStart = i + 1;
-          break;
-        }
-      }
-    }
-    if (textStart < 0) continue;
-
-    const meta = body.slice(0, textStart - 1).split(',');
-    const startSec = parseAssTimestampSec(meta[1] ?? '');
-    const endSec = parseAssTimestampSec(meta[2] ?? '');
-    const style = (meta[3] ?? '').trim();
-    const rawText = body.slice(textStart);
-
-    // 跳过矢量绘图/遮罩路径行（如 {\p1}m 0 0 l ...）
-    if (/\\p[1-9]/.test(rawText)) continue;
-
-    const cleaned = rawText
-      .replace(/\{[^}]*\}/g, '')
-      .replace(/\\[Nn]/g, '\n')
-      .replace(/\\h/g, ' ');
-    dialogueLines.push(cleaned);
-
-    if (endSec > 0 && endSec < 24 * 3600) {
-      if (endSec > maxAnyEndSec) {
-        maxAnyEndSec = endSec;
-      }
-      // 过滤从 0:00:00 硬编码到 1:00:00 的画布标题/遮罩占位层，避免把短片误算成 60 分钟
-      const isHourPlaceholder =
-        startSec === 0 &&
-        (endSec === 3600 || endSec === 3599) &&
-        (/遮罩|mask|标题|title|logo|水印/i.test(style) || cleaned.trim().length <= 40);
-      if (!isHourPlaceholder && endSec > maxNormalEndSec) {
-        maxNormalEndSec = endSec;
-      }
-    }
-  }
-
-  const { jpChars, cnChars } = countJpAndCnChars(dialogueLines.join('\n'));
-  const finalDuration = maxNormalEndSec > 0 ? maxNormalEndSec : maxAnyEndSec;
-  return {
-    cnChars,
-    jpChars,
-    durationSec: Math.round(finalDuration),
-  };
-}
-
 export function parseSrtText(text: string): {
   cnChars: number;
   jpChars: number;
@@ -241,7 +150,7 @@ export function parseSrtText(text: string): {
   };
 }
 
-export function parsePlainText(text: string): { cnChars: number; jpChars: number } {
+export function parsePlainText(text: string): CharCountResult {
   return countJpAndCnChars(text);
 }
 
@@ -320,66 +229,6 @@ export function isArchiveLegendRow(
     }
   }
   return false;
-}
-
-export function parseTitleTimeRangeSec(title: string | null | undefined): number {
-  if (!title) return 0;
-  const s = title.replace(/：/g, ':').trim();
-  if (!s) return 0;
-
-  // HH:MM:SS - HH:MM:SS
-  const hmsRange = s.match(/(\d+):(\d{1,2}):(\d{1,2})\s*[-~～–—]+\s*(\d+):(\d{1,2}):(\d{1,2})/);
-  if (hmsRange) {
-    const t1 = Number(hmsRange[1]) * 3600 + Number(hmsRange[2]) * 60 + Number(hmsRange[3]);
-    const t2 = Number(hmsRange[4]) * 3600 + Number(hmsRange[5]) * 60 + Number(hmsRange[6]);
-    if (t2 > t1) return t2 - t1;
-  }
-
-  // MM:SS - MM:SS
-  const msRange = s.match(/(\d{1,3}):(\d{2})\s*[-~～–—]+\s*(\d{1,3}):(\d{2})/);
-  if (msRange) {
-    const t1 = Number(msRange[1]) * 60 + Number(msRange[2]);
-    const t2 = Number(msRange[3]) * 60 + Number(msRange[4]);
-    if (t2 > t1) return t2 - t1;
-  }
-
-  return 0;
-}
-
-export function parseDurationSec(val: string | null | undefined): number {
-  if (!val) return 0;
-  const s = val.replace(/：/g, ':').trim();
-  if (!s) return 0;
-
-  // Time range like 0:00:00 - 0:30:00 or 00:00 - 05:00
-  const rangeSec = parseTitleTimeRangeSec(s);
-  if (rangeSec > 0) return rangeSec;
-
-  const hms = s.match(/(\d+):(\d{1,2}):(\d{1,2})/);
-  if (hms) {
-    return Number(hms[1]) * 3600 + Number(hms[2]) * 60 + Number(hms[3]);
-  }
-
-  const ms = s.match(/(\d+):(\d{1,2})/);
-  if (ms) {
-    return Number(ms[1]) * 60 + Number(ms[2]);
-  }
-
-  const minSec = s.match(/(\d+(?:\.\d+)?)\s*(?:分钟|分|min|m)(?:\s*(\d+)\s*(?:秒|sec|s))?/i);
-  if (minSec) {
-    return Math.round(Number(minSec[1]) * 60 + (minSec[2] ? Number(minSec[2]) : 0));
-  }
-
-  const secOnly = s.match(/(\d+(?:\.\d+)?)\s*(?:秒|sec|s)/i);
-  if (secOnly) {
-    return Math.round(Number(secOnly[1]));
-  }
-
-  const num = Number(s);
-  if (Number.isFinite(num) && num > 0) {
-    return num < 600 ? Math.round(num * 60) : Math.round(num);
-  }
-  return 0;
 }
 
 export function parseTitlePageRange(title: string): number {

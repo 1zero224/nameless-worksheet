@@ -21,6 +21,8 @@ import { ModalDialog, useToast } from '@/components/ui/overlays.js';
 import { Alert, Button, cn, Input, Label } from '@/components/ui/primitives.js';
 import { SelectField } from '@/components/ui/select.js';
 import { FileDropzone } from '@/components/upload/FileDropzone.js';
+import { UploadWarningBanner } from '@/components/upload/UploadWarningBanner.js';
+import { useUploadWarnings } from '@/components/upload/useUploadWarnings.js';
 import { useUploadManager } from '@/uploads/UploadManagerContext.js';
 
 const SCOPE_TAG_STYLES: Record<ScopeTagItem['kind'], string> = {
@@ -63,6 +65,16 @@ export function CreateArtifactModal({
   const [extractCode, setExtractCode] = useState('');
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
+
+  const uploadWarnings = useUploadWarnings({
+    enabled: open && createMode === 'file',
+    file: selectedFile,
+    scopeKind: scope.kind,
+    worksheetId: worksheetId ?? null,
+    taskId: scope.kind === 'task' || scope.kind === 'stage' ? scope.taskId : null,
+    stageColumnId: scope.kind === 'stage' ? scope.stageColumnId : null,
+    artifactName: name,
+  });
 
   useEffect(() => {
     if (open) {
@@ -249,6 +261,8 @@ export function CreateArtifactModal({
               testId="artifact-file-input"
             />
 
+            <UploadWarningBanner warnings={uploadWarnings} />
+
             <div>
               <Label htmlFor="art-name">资源名称 *</Label>
               <Input
@@ -278,8 +292,17 @@ export function CreateArtifactModal({
               <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
                 取消
               </Button>
-              <Button type="submit" disabled={!selectedFile} data-testid="artifact-submit-btn">
-                开始上传
+              <Button
+                type="submit"
+                disabled={!selectedFile}
+                data-testid="artifact-submit-btn"
+                className={
+                  uploadWarnings.length > 0
+                    ? 'bg-amber-600 text-white hover:bg-amber-700 disabled:bg-amber-300'
+                    : undefined
+                }
+              >
+                {uploadWarnings.length > 0 ? '确认仍要上传' : '开始上传'}
               </Button>
             </div>
           </>

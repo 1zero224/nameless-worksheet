@@ -976,7 +976,7 @@ export function WorksheetDetailPage({
       if (pendingMatch) {
         setPendingWorks((prev) => prev.filter((w) => w.id !== pendingMatch.id));
       }
-      void queryClient.invalidateQueries({ queryKey: queryKeys.worksheets });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.worksheets, exact: true });
       void queryClient.invalidateQueries({ queryKey: queryKeys.board });
     },
     onError: (err) => {
@@ -1038,7 +1038,14 @@ export function WorksheetDetailPage({
         pushToast({ message: '已移入顶部“已搁置”折叠区', variant: 'info' });
       }
       queryClient.setQueryData<WorksheetFullResponse>(queryKeys.worksheet(worksheetId), (old) =>
-        old ? { ...old, tasks: old.tasks.map((t) => (t.id === updated.id ? updated : t)) } : old,
+        old
+          ? {
+              ...old,
+              tasks: old.tasks.map((t) =>
+                t.id === updated.id && updated.revision >= t.revision ? updated : t,
+              ),
+            }
+          : old,
       );
       if (changes.workName !== undefined || changes.workId !== undefined) {
         if (updated.workId) {
@@ -1046,7 +1053,8 @@ export function WorksheetDetailPage({
         }
         refetchWorksheet();
       }
-      void queryClient.invalidateQueries({ queryKey: queryKeys.worksheets });
+      // 仅刷新工作表列表计数，避免前缀匹配误触发当前 ['worksheets', id] 整表重拉覆盖刚抵达的实时事件
+      void queryClient.invalidateQueries({ queryKey: queryKeys.worksheets, exact: true });
       void queryClient.invalidateQueries({ queryKey: queryKeys.board });
     },
     [worksheetId, data?.tasks, queryClient, pushToast, refetchWorksheet],
@@ -1076,9 +1084,12 @@ export function WorksheetDetailPage({
         old
           ? {
               ...old,
-              tasks: old.tasks.map((t) =>
-                t.id === taskId ? { ...t, stageCells: { ...t.stageCells, [columnId]: cell } } : t,
-              ),
+              tasks: old.tasks.map((t) => {
+                if (t.id !== taskId) return t;
+                const cur = t.stageCells[columnId];
+                if (cur && cell.revision < cur.revision) return t;
+                return { ...t, stageCells: { ...t.stageCells, [columnId]: cell } };
+              }),
             }
           : old,
       );
@@ -1097,7 +1108,7 @@ export function WorksheetDetailPage({
         queryClient.setQueryData<WorksheetFullResponse>(queryKeys.worksheet(worksheetId), (old) =>
           old ? { ...old, tasks: old.tasks.filter((t) => t.id !== task.id) } : old,
         );
-        void queryClient.invalidateQueries({ queryKey: queryKeys.worksheets });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.worksheets, exact: true });
         void queryClient.invalidateQueries({ queryKey: queryKeys.board });
         pushToast({
           message: `已删除任务「${task.title}」`,
@@ -1106,7 +1117,7 @@ export function WorksheetDetailPage({
           onAction: async () => {
             await apiFetch(`/api/tasks/${task.id}/restore`, { method: 'POST' });
             refetchWorksheet();
-            void queryClient.invalidateQueries({ queryKey: queryKeys.worksheets });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.worksheets, exact: true });
             void queryClient.invalidateQueries({ queryKey: queryKeys.board });
             pushToast({ message: '任务已恢复', variant: 'success' });
           },
@@ -1208,7 +1219,7 @@ export function WorksheetDetailPage({
           old ? { ...old, works: old.works.map((w) => (w.id === updated.id ? updated : w)) } : old,
         );
         setPendingWorks((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
-        void queryClient.invalidateQueries({ queryKey: queryKeys.worksheets });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.worksheets, exact: true });
         void queryClient.invalidateQueries({ queryKey: queryKeys.board });
         if (body.name !== undefined && prevWork?.name !== updated.name) {
           pushToast({ message: '作品名已更新', variant: 'success' });

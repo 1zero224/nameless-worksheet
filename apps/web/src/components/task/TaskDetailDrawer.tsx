@@ -25,6 +25,7 @@ import {
   ExternalLink,
   FolderOpen,
   History,
+  Info,
   MapPin,
   Paperclip,
   Plus,
@@ -196,7 +197,7 @@ export function TaskDetailDrawer({
     }
     void queryClient.invalidateQueries({ queryKey: queryKeys.board });
     void queryClient.invalidateQueries({ queryKey: queryKeys.myTasks });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.worksheets });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.worksheets, exact: true });
     void queryClient.invalidateQueries({ queryKey: queryKeys.stageAssigneeStats });
   };
 
@@ -779,6 +780,14 @@ export function TaskDetailDrawer({
               <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900">
                 <FolderOpen className="h-3.5 w-3.5 text-zinc-500" />
                 {stageCols.length > 0 ? '工序与交付' : '任务文件与交付'}
+              </div>
+
+              <div
+                data-testid="task-artifact-level-hint"
+                className="flex items-start gap-1.5 rounded-md border border-sky-200/70 bg-sky-50/60 px-2.5 py-1.5 text-[11px] leading-relaxed text-sky-900"
+              >
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-600" />
+                <span>文件挂在任务级即可自动计入该任务所有已完成工序，无需逐格重复上传。</span>
               </div>
 
               {stageCols.length > 0 && (
