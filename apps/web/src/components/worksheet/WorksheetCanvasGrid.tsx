@@ -292,6 +292,7 @@ function CanvasWorkBannerOverlay({
   const [savingNa, setSavingNa] = useState(false);
   const isComposingRef = useRef(false);
   const renameInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const skipMenuCloseFocusRef = useRef(false);
 
   const activeStageIdSet = useMemo(() => new Set(stageCols.map((c) => c.id)), [stageCols]);
   const activeWorkNaIds = useMemo(
@@ -497,15 +498,32 @@ function CanvasWorkBannerOverlay({
           <MoreHorizontal className="h-3.5 w-3.5" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-[164px]">
-        <DropdownMenuItem onSelect={() => setRenaming(true)}>
+      <DropdownMenuContent
+        align="end"
+        className="min-w-[164px]"
+        onCloseAutoFocus={(e) => {
+          if (skipMenuCloseFocusRef.current) {
+            skipMenuCloseFocusRef.current = false;
+            e.preventDefault();
+          }
+        }}
+      >
+        <DropdownMenuItem
+          onSelect={() => {
+            skipMenuCloseFocusRef.current = true;
+            setRenaming(true);
+          }}
+        >
           <Pencil className="h-3.5 w-3.5 text-zinc-400" />
           重命名作品
         </DropdownMenuItem>
         {!isFreeTable && (
           <DropdownMenuItem
             data-testid={`work-publish-btn-${work.id}`}
-            onSelect={() => setPubOpen(true)}
+            onSelect={() => {
+              skipMenuCloseFocusRef.current = true;
+              setPubOpen(true);
+            }}
           >
             <ExternalLink className="h-3.5 w-3.5 text-zinc-400" />
             <span className="flex-1">发布状态</span>
@@ -517,7 +535,10 @@ function CanvasWorkBannerOverlay({
         {!isFreeTable && hasStages && (
           <DropdownMenuItem
             data-testid={`work-edit-stages-${work.id}`}
-            onSelect={() => setNaOpen(true)}
+            onSelect={() => {
+              skipMenuCloseFocusRef.current = true;
+              setNaOpen(true);
+            }}
           >
             <SlidersHorizontal className="h-3.5 w-3.5 text-zinc-400" />
             <span className="flex-1">工序编辑</span>

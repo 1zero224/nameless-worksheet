@@ -441,6 +441,7 @@ export function WorkBannerRow({
   const [savingName, setSavingName] = useState(false);
   const isComposingRef = useRef(false);
   const renameInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const skipMenuCloseFocusRef = useRef(false);
 
   useEffect(() => {
     if (!renaming) {
@@ -625,8 +626,22 @@ export function WorkBannerRow({
                   <MoreHorizontal className="h-3.5 w-3.5" />
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-[164px]">
-                <DropdownMenuItem onSelect={() => setRenaming(true)}>
+              <DropdownMenuContent
+                align="end"
+                className="min-w-[164px]"
+                onCloseAutoFocus={(e) => {
+                  if (skipMenuCloseFocusRef.current) {
+                    skipMenuCloseFocusRef.current = false;
+                    e.preventDefault();
+                  }
+                }}
+              >
+                <DropdownMenuItem
+                  onSelect={() => {
+                    skipMenuCloseFocusRef.current = true;
+                    setRenaming(true);
+                  }}
+                >
                   <Pencil className="h-3.5 w-3.5 text-slate-400" />
                   重命名作品
                 </DropdownMenuItem>
