@@ -17,6 +17,7 @@ import { type Permission, ROLE_LABELS, type WorksheetSummary } from '@nw/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  BarChart3,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -374,6 +375,7 @@ export function AppShell() {
 
   const isBoardActive = location.pathname === '/';
   const isDocsActive = location.pathname === '/docs';
+  const isWorkloadActive = location.pathname === '/workload';
   const isCanvasPage =
     isBoardActive || isDocsActive || /^\/worksheets\/[^/]+/.test(location.pathname);
 
@@ -468,6 +470,27 @@ export function AppShell() {
                   strokeWidth={1.75}
                 />
                 <span className="relative z-10">通用文档</span>
+              </NavLink>
+
+              <NavLink
+                to="/workload"
+                data-testid="topbar-workload-tab"
+                data-active-tab={isWorkloadActive ? 'true' : undefined}
+                className={cn(
+                  'relative flex h-full shrink-0 items-center gap-1.5 px-2.5 text-sm transition-colors duration-150 select-none',
+                  isWorkloadActive
+                    ? 'font-semibold text-zinc-950'
+                    : 'text-zinc-500 hover:text-zinc-950',
+                )}
+              >
+                <BarChart3
+                  className={cn(
+                    'relative z-10 h-3.5 w-3.5 shrink-0 transition-colors duration-150',
+                    isWorkloadActive ? 'text-zinc-900' : 'text-zinc-400',
+                  )}
+                  strokeWidth={1.75}
+                />
+                <span className="relative z-10">工作量统计</span>
               </NavLink>
 
               <span className="mx-1 h-4 w-px shrink-0 bg-black/[0.08]" />
@@ -590,6 +613,14 @@ export function AppShell() {
                 <span className="flex-1 truncate">通用文档</span>
                 {isDocsActive && <Check className="h-3.5 w-3.5 shrink-0 text-zinc-900" />}
               </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() => navigate('/workload')}
+                className={cn(isWorkloadActive && 'bg-black/[0.03] font-semibold text-zinc-950')}
+              >
+                <BarChart3 className="h-3.5 w-3.5 shrink-0 text-zinc-400" strokeWidth={1.75} />
+                <span className="flex-1 truncate">工作量统计</span>
+                {isWorkloadActive && <Check className="h-3.5 w-3.5 shrink-0 text-zinc-900" />}
+              </DropdownMenuItem>
               {topbarWorksheets.length > 0 && (
                 <>
                   <DropdownMenuSeparator />
@@ -647,6 +678,10 @@ export function AppShell() {
                   <FolderKanban className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
                   工作表总览
                 </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => navigate('/workload')}>
+                  <BarChart3 className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
+                  工作量统计
+                </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => navigate('/settings')}>
                   <Settings className="h-3.5 w-3.5 text-zinc-400" strokeWidth={1.75} />
                   个人设置
@@ -697,7 +732,12 @@ export function AppShell() {
           </main>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <main className="mx-auto w-full min-w-0 max-w-5xl p-4 sm:p-6">
+            <main
+              className={cn(
+                'mx-auto w-full min-w-0 p-4 sm:p-6',
+                isWorkloadActive ? 'max-w-7xl' : 'max-w-5xl',
+              )}
+            >
               <Outlet />
             </main>
           </div>

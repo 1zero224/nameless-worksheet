@@ -21,4 +21,13 @@ export const queryKeys = {
   workArtifacts: (workId: string) => ['work-artifacts', workId] as const,
   taskArtifactsAll: ['task-artifacts'] as const,
   taskArtifacts: (taskId: string) => ['task-artifacts', taskId] as const,
+  workloadAll: ['workload'] as const,
+  workloadSummary: (params: {
+    from?: string;
+    to?: string;
+    category?: string;
+    worksheetId?: string;
+  }) => ['workload', 'summary', params] as const,
+  workloadRuleSets: ['workload', 'rule-sets'] as const,
+  workloadAliases: ['workload', 'aliases'] as const,
 };

@@ -2,6 +2,7 @@ import type {
   Assignee,
   SystemColumnsConfig,
   WorkloadCategory,
+  WorkloadRuleConfig,
   WorkloadSnapshotStatus,
 } from '@nw/shared';
 import { isNotNull, isNull, sql } from 'drizzle-orm';
@@ -693,4 +694,56 @@ export const taskWorkloadSnapshots = pgTable(
     index('task_workload_snapshots_project_cat_idx').on(t.projectId, t.category),
     index('task_workload_snapshots_project_status_idx').on(t.projectId, t.status),
   ],
+);
+
+// ---- 可复用工作量统计规则集与别名表 ----
+
+export const workloadRuleSets = pgTable(
+  'workload_rule_sets',
+  {
+    id: id(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    isBuiltin: boolean('is_builtin').notNull().default(false),
+    config: jsonb('config').$type<WorkloadRuleConfig>().notNull(),
+    createdAt: createdAt(),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('workload_rule_sets_project_name_key').on(t.projectId, t.name)],
+);
+
+export const worksheetWorkloadRules = pgTable(
+  'worksheet_workload_rules',
+  {
+    worksheetId: uuid('worksheet_id')
+      .primaryKey()
+      .references(() => worksheets.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id),
+    ruleSetId: uuid('rule_set_id')
+      .notNull()
+      .references(() => workloadRuleSets.id, { onDelete: 'restrict' }),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [index('worksheet_workload_rules_project_rule_idx').on(t.projectId, t.ruleSetId)],
+);
+
+export const workloadAliases = pgTable(
+  'workload_aliases',
+  {
+    id: id(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id),
+    aliasName: text('alias_name').notNull(),
+    targetDisplayName: text('target_display_name').notNull(),
+    targetUserId: uuid('target_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: createdAt(),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('workload_aliases_project_alias_key').on(t.projectId, t.aliasName)],
 );

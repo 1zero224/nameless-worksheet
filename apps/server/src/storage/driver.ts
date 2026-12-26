@@ -54,6 +54,7 @@ export interface StorageDriver {
   abortMultipartUpload(params: { key: string; uploadId: string }): Promise<void>;
   headObject(key: string): Promise<HeadObjectResult | null>;
   getObjectBuffer(key: string, maxBytes?: number): Promise<Buffer | null>;
+  getObjectRangeBuffer?(key: string, start: number, endInclusive: number): Promise<Buffer | null>;
   signGetObject(params: {
     key: string;
     expiresInSec: number;

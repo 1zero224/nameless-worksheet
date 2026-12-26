@@ -253,6 +253,31 @@ export class R2StorageDriver implements StorageDriver {
     }
   }
 
+  async getObjectRangeBuffer(
+    key: string,
+    start: number,
+    endInclusive: number,
+  ): Promise<Buffer | null> {
+    if (start < 0 || endInclusive < start) return null;
+    try {
+      const res = await this.#client.send(
+        new GetObjectCommand({
+          Bucket: this.#bucket,
+          Key: key,
+          Range: `bytes=${start}-${endInclusive}`,
+        }),
+      );
+      if (!res.Body) return null;
+      const bytes = await res.Body.transformToByteArray();
+      return Buffer.from(bytes);
+    } catch (err) {
+      if (isNotFoundError(err)) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
   async signGetObject(params: {
     key: string;
     expiresInSec: number;

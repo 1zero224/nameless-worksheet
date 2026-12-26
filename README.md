@@ -41,9 +41,9 @@ DATABASE_URL="postgres://postgres:postgres@localhost:54320/nameless_worksheet_de
 | `pnpm db:generate` | 由 Drizzle schema 生成迁移 SQL         |
 | `pnpm db:migrate`  | 执行数据库迁移                         |
 
-## 生产部署
+## 生产部署与运维
 
-详见 `docs/阶段1-开发文档.md` 第 11 节与 `deploy/` 目录：
+详见 [生产运维文档](docs/OPS.md)（包含生产环境总览、与 `nameless-interline` 共享用户库约定、Caddy 反代、Cloudflare DNS/R2 CORS、日常排查与回滚），初始部署背景见 `docs/阶段1-开发文档.md` 第 11 节与 `deploy/` 目录：
 
 ```bash
 ./deploy/deploy.sh <镜像标签>

@@ -14,11 +14,16 @@ import {
   type StageStatus,
   type TaskArtifactsResponse,
   type TaskDetail,
+  type TaskWorkloadItemDto,
   type UserListItem,
+  WORKLOAD_CATEGORY_LABELS,
+  WORKLOAD_STATUS_LABELS,
   type WorksheetFullResponse,
 } from '@nw/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Ban,
+  Calculator,
   Check,
   ChevronDown,
   ChevronRight,
@@ -28,7 +33,10 @@ import {
   Info,
   MapPin,
   Paperclip,
+  Pencil,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Share2,
   StickyNote,
   Trash2,
@@ -54,9 +62,23 @@ import {
   Sheet,
   useToast,
 } from '@/components/ui/overlays.js';
-import { Button, cn, Input, Label } from '@/components/ui/primitives.js';
+import { Badge, Button, cn, Input, Label } from '@/components/ui/primitives.js';
 import { SelectField } from '@/components/ui/select.js';
+import {
+  formatWorkloadMetricByCategory,
+  statusBadgeVariant,
+} from '@/components/workload/constants.js';
 import { StageAssigneeInput } from '@/components/worksheet/StageAssigneeInput.js';
+
+export interface TaskDrawerWorkloadContext {
+  item: TaskWorkloadItemDto;
+  ruleSetName?: string;
+  onRecomputeTask?: () => void;
+  onManualEdit?: () => void;
+  onExcludeTask?: () => void;
+  onRestoreAuto?: () => void;
+  recomputing?: boolean;
+}
 
 export function TaskDetailDrawer({
   worksheetId,
@@ -66,6 +88,8 @@ export function TaskDetailDrawer({
   focusStageColumnId = null,
   onClose,
   showLocateButton = true,
+  workloadContext,
+  onMutated,
 }: {
   worksheetId: string | null;
   taskId: string | null;
@@ -74,6 +98,8 @@ export function TaskDetailDrawer({
   focusStageColumnId?: string | null;
   onClose: () => void;
   showLocateButton?: boolean;
+  workloadContext?: TaskDrawerWorkloadContext;
+  onMutated?: () => void;
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -199,6 +225,7 @@ export function TaskDetailDrawer({
     void queryClient.invalidateQueries({ queryKey: queryKeys.myTasks });
     void queryClient.invalidateQueries({ queryKey: queryKeys.worksheets, exact: true });
     void queryClient.invalidateQueries({ queryKey: queryKeys.stageAssigneeStats });
+    onMutated?.();
   };
 
   const patchTaskMutation = useMutation({
@@ -403,6 +430,116 @@ export function TaskDetailDrawer({
                 maxLength={200}
                 className="block min-h-[38px] w-full resize-none rounded-[3px] border border-black/[0.12] bg-white px-3 py-2 text-sm leading-snug text-zinc-950 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none focus:ring-1 focus:ring-zinc-900/20"
               />
+            </div>
+          )}
+
+          {/* 工作量解析明细卡片（仅在传入 workloadContext 时渲染，对原工作表零侵入） */}
+          {workloadContext && (
+            <div
+              data-testid="task-drawer-workload-card"
+              className="space-y-2.5 rounded-lg border border-indigo-200/80 bg-indigo-50/40 p-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Calculator className="h-3.5 w-3.5 text-indigo-600" />
+                  <span className="text-xs font-semibold text-zinc-900">工作量解析明细</span>
+                  <Badge variant={statusBadgeVariant(workloadContext.item.status)}>
+                    {WORKLOAD_STATUS_LABELS[workloadContext.item.status]}
+                  </Badge>
+                  <Badge variant="muted">
+                    {WORKLOAD_CATEGORY_LABELS[workloadContext.item.category]}
+                  </Badge>
+                </div>
+                {workloadContext.ruleSetName && (
+                  <span className="text-[11px] text-zinc-500">
+                    规则集：{workloadContext.ruleSetName}
+                  </span>
+                )}
+              </div>
+
+              <div className="rounded-md border border-black/[0.06] bg-white/90 px-2.5 py-2 text-xs">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="text-zinc-500">算值结果</span>
+                  <span className="font-semibold tabular-nums text-zinc-950">
+                    {formatWorkloadMetricByCategory(workloadContext.item)}
+                  </span>
+                </div>
+                {workloadContext.item.evidence.length > 0 && (
+                  <div className="mt-1.5 border-t border-black/[0.05] pt-1.5 text-[11px] text-zinc-600">
+                    <span className="font-medium text-zinc-500">命中证据：</span>
+                    {workloadContext.item.evidence.join('；')}
+                  </div>
+                )}
+                {workloadContext.item.aiReasons.length > 0 && (
+                  <div className="mt-1.5 rounded-[2px] bg-amber-50 px-1.5 py-1 text-[11px] text-amber-800">
+                    待复核：{workloadContext.item.aiReasons.join('；')}
+                  </div>
+                )}
+                {workloadContext.item.missingReasons.length > 0 && (
+                  <div className="mt-1.5 rounded-[2px] bg-red-50 px-1.5 py-1 text-[11px] text-red-700">
+                    缺来源：{workloadContext.item.missingReasons.join('；')}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {workloadContext.onRecomputeTask && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="task-drawer-workload-recompute-btn"
+                    disabled={workloadContext.recomputing}
+                    onClick={workloadContext.onRecomputeTask}
+                    className="h-7 gap-1 px-2 text-xs"
+                  >
+                    <RefreshCw
+                      className={cn('h-3 w-3', workloadContext.recomputing && 'animate-spin')}
+                    />
+                    {workloadContext.recomputing ? '重算中…' : '重算此任务'}
+                  </Button>
+                )}
+                {workloadContext.onManualEdit && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="task-drawer-workload-manual-btn"
+                    onClick={workloadContext.onManualEdit}
+                    className="h-7 gap-1 px-2 text-xs"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    手动修正/锁定
+                  </Button>
+                )}
+                {workloadContext.item.manualOverride && workloadContext.onRestoreAuto ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="task-drawer-workload-restore-btn"
+                    onClick={workloadContext.onRestoreAuto}
+                    className="h-7 gap-1 px-2 text-xs"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    恢复自动解析
+                  </Button>
+                ) : (
+                  workloadContext.onExcludeTask && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      data-testid="task-drawer-workload-exclude-btn"
+                      onClick={workloadContext.onExcludeTask}
+                      className="h-7 gap-1 px-2 text-xs text-red-600 hover:bg-red-50 hover:text-red-700"
+                    >
+                      <Ban className="h-3 w-3" />
+                      不计入统计
+                    </Button>
+                  )
+                )}
+              </div>
             </div>
           )}
 

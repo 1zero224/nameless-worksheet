@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { BoardResponse, MyTasksResponse } from '@nw/shared';
 import { eq } from 'drizzle-orm';
+import { strToU8, zipSync } from 'fflate';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { schema } from '../src/db/index.js';
 import { importWorkbook, resetProjectData } from '../src/importer/migrate-workbook.js';
@@ -70,6 +71,48 @@ describe('阶段 5 T5–T7: OOXML 解析、脱敏小样差分测试 Oracle 与�
     expect(glossary?.targetPath).toBe('xl/worksheets/sheet1.xml');
     const drama = wb.sheetByName.get('广播剧');
     expect(drama?.rowMap.get(3)?.cells.get(2)?.text).toBe('11:15');
+  });
+
+  it('OOXML 解析器对缺少 <v> 或空 <v> 的共享字符串/数值单元格返回空字符串，不会误索引到 sharedStrings[0] 或 0', () => {
+    const wbXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="测试" sheetId="1" r:id="rId1"/></sheets>
+</workbook>`;
+    const relsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>`;
+    const sstXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1">
+  <si><t>注：</t></si>
+</sst>`;
+    const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="s"><v>0</v></c>
+      <c r="B1" t="s"/>
+      <c r="C1" t="s"></c>
+      <c r="D1" t="s"><v></v></c>
+      <c r="E1"><v></v></c>
+      <c r="F1"><v>0</v></c>
+    </row>
+  </sheetData>
+</worksheet>`;
+    const bytes = zipSync({
+      'xl/workbook.xml': strToU8(wbXml),
+      'xl/_rels/workbook.xml.rels': strToU8(relsXml),
+      'xl/sharedStrings.xml': strToU8(sstXml),
+      'xl/worksheets/sheet1.xml': strToU8(sheetXml),
+    });
+    const wb = readXlsxWorkbook(bytes);
+    const row = wb.sheetByName.get('测试')?.rowMap.get(1);
+    expect(row?.cells.get(1)?.text).toBe('注：');
+    expect(row?.cells.get(2)?.text).toBe('');
+    expect(row?.cells.get(3)?.text).toBe('');
+    expect(row?.cells.get(4)?.text).toBe('');
+    expect(row?.cells.get(5)?.text).toBe('');
+    expect(row?.cells.get(6)?.text).toBe('0');
   });
 
   it('脱敏小样差分测试 Oracle 逐项一致 + 连续 2 次导入零漂移 + 看板/我的任务隔离 + 原版备份留存', async () => {

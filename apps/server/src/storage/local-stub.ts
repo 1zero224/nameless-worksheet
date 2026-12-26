@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream, createWriteStream, mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -470,6 +470,30 @@ export class LocalStubStorageDriver implements StorageDriver {
       return await readFile(obj.filePath);
     } catch {
       return null;
+    }
+  }
+
+  async getObjectRangeBuffer(
+    key: string,
+    start: number,
+    endInclusive: number,
+  ): Promise<Buffer | null> {
+    const obj = this.#objects.get(key);
+    if (!obj || start < 0 || endInclusive < start) return null;
+    let fh: Awaited<ReturnType<typeof open>> | null = null;
+    try {
+      const st = await stat(obj.filePath);
+      if (start >= st.size) return null;
+      const clampedEnd = Math.min(endInclusive, st.size - 1);
+      const length = clampedEnd - start + 1;
+      fh = await open(obj.filePath, 'r');
+      const buf = Buffer.alloc(length);
+      const { bytesRead } = await fh.read(buf, 0, length, start);
+      return buf.subarray(0, bytesRead);
+    } catch {
+      return null;
+    } finally {
+      await fh?.close();
     }
   }
 

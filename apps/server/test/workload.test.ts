@@ -1,4 +1,11 @@
-import type { Assignee, WorkloadSummaryResponse } from '@nw/shared';
+import type {
+  Assignee,
+  WorkloadAliasDto,
+  WorkloadRulePreviewResponse,
+  WorkloadRuleSetDto,
+  WorkloadRuleSetsResponse,
+  WorkloadSummaryResponse,
+} from '@nw/shared';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { schema } from '../src/db/index.js';
@@ -83,7 +90,9 @@ describe('事件驱动工作量自动统计（/api/workload/*）', () => {
     const taskId: string = task.id;
 
     // 3. 填写工序格：翻译 2 人均分，后期和压制同一人（应去重只记一次）
-    const transColId = colsByName.get('翻译')!;
+    const transColId = colsByName.get('翻译');
+    expect(transColId).toBeDefined();
+    if (!transColId) throw new Error('expected transColId');
     const timingColId = colsByName.get('时轴')!;
 
     await env.app.inject({
@@ -355,7 +364,9 @@ describe('事件驱动工作量自动统计（/api/workload/*）', () => {
     const colsByName = new Map<string, string>(
       ws.columns.map((c: { id: string; name: string }) => [c.name, c.id]),
     );
-    const transColId = colsByName.get('翻译')!;
+    const transColId = colsByName.get('翻译');
+    expect(transColId).toBeDefined();
+    if (!transColId) throw new Error('expected transColId');
     const proofColId = colsByName.get('校对')!;
 
     // 1. 未发布且无任何附件的纯坑位任务 -> 不应计入
@@ -782,5 +793,750 @@ describe('事件驱动工作量自动统计（/api/workload/*）', () => {
     const legacyStats = summary.people.find((p) => p.displayName === '历史纯文本丁');
     expect(adminStats?.avProofMin).toBe(5);
     expect(legacyStats?.avProofMin).toBe(5);
+  });
+
+  it('支持内置规则集初始化、自定义规则集 CRUD、工作表绑定、实时试跑预览（不写库）与按工作表/规则集重算', async () => {
+    // 1. 获取规则集列表（自动初始化 6 套内置规则集）
+    const listRes = await env.app.inject({
+      method: 'GET',
+      url: '/api/workload/rule-sets',
+      headers: headers(projectA.admin.cookie, false),
+    });
+    expect(listRes.statusCode).toBe(200);
+    const listData = listRes.json() as WorkloadRuleSetsResponse;
+    expect(listData.ruleSets.filter((r) => r.isBuiltin)).toHaveLength(6);
+
+    const builtinAv = listData.ruleSets.find((r) => r.name === '音视频标准');
+    expect(builtinAv).toBeDefined();
+    if (!builtinAv) throw new Error('expected builtinAv');
+
+    // 内置规则集不可删除
+    const delBuiltinRes = await env.app.inject({
+      method: 'DELETE',
+      url: `/api/workload/rule-sets/${builtinAv.id}`,
+      headers: headers(projectA.admin.cookie),
+    });
+    expect(delBuiltinRes.statusCode).toBe(409);
+
+    // 2. 创建自定义规则集
+    const createRes = await env.app.inject({
+      method: 'POST',
+      url: '/api/workload/rule-sets',
+      headers: headers(projectA.admin.cookie),
+      payload: {
+        name: '自定义专栏规则',
+        description: '仅从标题时长或正文统计',
+        config: {
+          category: 'magazine',
+          includeMode: 'published_only',
+          stageMappings: { 专翻: 'trans', 专校: 'proof' },
+          durationSources: [],
+          textSources: ['md', 'txt'],
+          pageSources: ['title_page_range'],
+          multiAttachmentStrategy: 'prefer_proofread',
+          dedupSameSizeAttachments: true,
+          ignoreUnmappedStageNotes: true,
+        },
+      },
+    });
+    expect(createRes.statusCode).toBe(201);
+    const customRule = createRes.json() as WorkloadRuleSetDto;
+    expect(customRule.isBuiltin).toBe(false);
+    expect(customRule.config.stageMappings).toEqual({ 专翻: 'trans', 专校: 'proof' });
+
+    // 重名创建返回 409
+    const dupRes = await env.app.inject({
+      method: 'POST',
+      url: '/api/workload/rule-sets',
+      headers: headers(projectA.admin.cookie),
+      payload: { name: '自定义专栏规则', config: customRule.config },
+    });
+    expect(dupRes.statusCode).toBe(409);
+
+    // 3. 新建测试工作表并绑定自定义规则集
+    const ws = (
+      await env.app.inject({
+        method: 'POST',
+        url: '/api/worksheets',
+        headers: headers(projectA.admin.cookie),
+        payload: { name: '特别企划', color: 'indigo', template: 'blank' },
+      })
+    ).json();
+    const wsId: string = ws.worksheet.id;
+    const customTransCol = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${wsId}/columns`,
+        headers: headers(projectA.admin.cookie),
+        payload: { name: '专翻', type: 'stage' },
+      })
+    ).json();
+    const t1 = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${wsId}/tasks`,
+        headers: headers(projectA.admin.cookie),
+        payload: { title: '访谈特辑 (001--010)' },
+      })
+    ).json();
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${t1.id}/stages/${customTransCol.id}`,
+      headers: headers(projectA.admin.cookie),
+      payload: {
+        assignees: [{ type: 'user', userId: projectA.admin.id }],
+        status: 'done',
+        baseRevision: 0,
+      },
+    });
+    const mdBuf = Buffer.from('# 标题\n日本語テスト\n中文翻译八个字测\n', 'utf8');
+    const up = (
+      await env.app.inject({
+        method: 'POST',
+        url: '/api/uploads/sessions',
+        headers: headers(projectA.admin.cookie),
+        payload: {
+          mode: 'create_artifact',
+          scope: { kind: 'task', taskId: t1.id },
+          name: 'interview.md',
+          filename: 'interview.md',
+          sizeBytes: mdBuf.length,
+          mimeType: 'text/markdown',
+          idempotencyKey: 'workload-test-md-0001',
+        },
+      })
+    ).json();
+    await fetch(up.singlePutUrl, {
+      method: 'PUT',
+      headers: { 'content-type': up.mimeType },
+      body: mdBuf,
+    });
+    await env.app.inject({
+      method: 'POST',
+      url: `/api/uploads/sessions/${up.sessionId}/complete`,
+      headers: headers(projectA.admin.cookie),
+      payload: {},
+    });
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${t1.id}`,
+      headers: headers(projectA.admin.cookie),
+      payload: { changes: { publishStatus: 'published', publishedAt: '2026-07-01' } },
+    });
+    await env.app.ctx.workloadEngine.flush();
+
+    // 绑定工作表到自定义规则集
+    const bindRes = await env.app.inject({
+      method: 'PUT',
+      url: `/api/workload/worksheets/${wsId}/rule`,
+      headers: headers(projectA.admin.cookie),
+      payload: { ruleSetId: customRule.id },
+    });
+    expect(bindRes.statusCode).toBe(200);
+    expect(bindRes.json().isExplicit).toBe(true);
+
+    // 绑定状态下删除规则集应返回 409
+    const delBoundRes = await env.app.inject({
+      method: 'DELETE',
+      url: `/api/workload/rule-sets/${customRule.id}`,
+      headers: headers(projectA.admin.cookie),
+    });
+    expect(delBoundRes.statusCode).toBe(409);
+
+    // 4. 实时试跑预览（Dry-run）：不写库，返回新旧 diff 与选中文件
+    const previewRes = await env.app.inject({
+      method: 'POST',
+      url: '/api/workload/rule-sets/preview',
+      headers: headers(projectA.admin.cookie),
+      payload: {
+        ruleSetId: customRule.id,
+        worksheetId: wsId,
+      },
+    });
+    expect(previewRes.statusCode).toBe(200);
+    const preview = previewRes.json() as WorkloadRulePreviewResponse;
+    expect(preview.totalTasks).toBe(1);
+    const pItem = preview.items[0];
+    expect(pItem).toBeDefined();
+    if (!pItem) throw new Error('expected preview item');
+    expect(pItem.taskId).toBe(t1.id);
+    expect(pItem.status).toBe('auto_ok');
+    expect(pItem.jpChars).toBe(6); // 日本語テスト
+    expect(pItem.cnChars).toBe(10); // 标题(2) + 中文翻译八个字测(8)
+    expect(pItem.pageCount).toBe(10); // 001--010
+    expect(pItem.selectedFiles).toContain('interview.md');
+    // 之前按默认 av 规则算的快照未受 preview 影响（prevStatus 为 missing_source，尚未重算）
+    expect(pItem.prevStatus).toBe('missing_source');
+
+    // 5. 按 ruleSetId 局部重算，快照更新为新规则结果
+    const recomputeByRuleRes = await env.app.inject({
+      method: 'POST',
+      url: '/api/workload/recompute',
+      headers: headers(projectA.admin.cookie),
+      payload: { ruleSetId: customRule.id },
+    });
+    expect(recomputeByRuleRes.statusCode).toBe(200);
+    expect(recomputeByRuleRes.json().autoOk).toBe(1);
+
+    // 6. 解绑后可删除自定义规则集
+    const unbindRes = await env.app.inject({
+      method: 'PUT',
+      url: `/api/workload/worksheets/${wsId}/rule`,
+      headers: headers(projectA.admin.cookie),
+      payload: { ruleSetId: null },
+    });
+    expect(unbindRes.statusCode).toBe(200);
+    expect(unbindRes.json().isExplicit).toBe(false);
+
+    const delOkRes = await env.app.inject({
+      method: 'DELETE',
+      url: `/api/workload/rule-sets/${customRule.id}`,
+      headers: headers(projectA.admin.cookie),
+    });
+    expect(delOkRes.statusCode).toBe(200);
+  });
+
+  it('歌曲标准 TXT 优先且不与 ASS 混算、多候选附件优选校对终稿不取 max()、忽略非映射列备注', async () => {
+    const uploadAttachment = async (opts: {
+      cookie: string;
+      scope:
+        | { kind: 'task'; taskId: string }
+        | { kind: 'stage'; taskId: string; stageColumnId: string };
+      filename: string;
+      content: string;
+      idempotencyKey: string;
+    }) => {
+      const buf = Buffer.from(opts.content, 'utf8');
+      const initRes = await env.app.inject({
+        method: 'POST',
+        url: '/api/uploads/sessions',
+        headers: headers(opts.cookie),
+        payload: {
+          mode: 'create_artifact',
+          scope: opts.scope,
+          name: opts.filename,
+          filename: opts.filename,
+          sizeBytes: buf.length,
+          mimeType: 'text/plain',
+          idempotencyKey: opts.idempotencyKey,
+        },
+      });
+      expect(initRes.statusCode).toBe(201);
+      const init = initRes.json();
+      await fetch(init.singlePutUrl, {
+        method: 'PUT',
+        headers: { 'content-type': init.mimeType },
+        body: buf,
+      });
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/uploads/sessions/${init.sessionId}/complete`,
+        headers: headers(opts.cookie),
+        payload: {},
+      });
+    };
+
+    // 1. 歌曲表：同时挂 .txt 和字数更多的 .ass，且非映射列「初版」有分工备注
+    const songWs = (
+      await env.app.inject({
+        method: 'POST',
+        url: '/api/worksheets',
+        headers: headers(projectB.admin.cookie),
+        payload: { name: '歌曲翻译2', color: 'emerald', template: 'blank' },
+      })
+    ).json();
+    const songWsId: string = songWs.worksheet.id;
+    const transCol = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${songWsId}/columns`,
+        headers: headers(projectB.admin.cookie),
+        payload: { name: '翻译', type: 'stage' },
+      })
+    ).json();
+    const draftCol = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${songWsId}/columns`,
+        headers: headers(projectB.admin.cookie),
+        payload: { name: '初版', type: 'stage' },
+      })
+    ).json();
+
+    const songTask = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${songWsId}/tasks`,
+        headers: headers(projectB.admin.cookie),
+        payload: { title: '爆ぜて咲く' },
+      })
+    ).json();
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${songTask.id}/stages/${transCol.id}`,
+      headers: headers(projectB.admin.cookie),
+      payload: {
+        assignees: [{ type: 'user', userId: projectB.admin.id }],
+        status: 'done',
+        baseRevision: 0,
+      },
+    });
+    // 非映射列「初版」写分工说明，由于 ignoreUnmappedStageNotes=true，不应触发 ai_needed
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${songTask.id}/stages/${draftCol.id}`,
+      headers: headers(projectB.admin.cookie),
+      payload: {
+        assignees: [{ type: 'user', userId: projectB.user.id }],
+        status: 'done',
+        note: '前半后半各翻一半',
+        baseRevision: 0,
+      },
+    });
+
+    await uploadAttachment({
+      cookie: projectB.admin.cookie,
+      scope: { kind: 'task', taskId: songTask.id },
+      filename: 'lyrics_final.txt',
+      content: 'あいうえ\n定稿四字\n',
+      idempotencyKey: 'song-txt-pref-01',
+    });
+    await uploadAttachment({
+      cookie: projectB.admin.cookie,
+      scope: { kind: 'task', taskId: songTask.id },
+      filename: 'lyrics_karaoke.ass',
+      content:
+        '[Events]\nDialogue: 0,0:00:00.00,0:04:00.00,Default,,0,0,0,,あいうえおかきくけこ\nDialogue: 0,0:00:00.00,0:04:00.00,Default,,0,0,0,,这是非常长的特效字幕重复十个中文字\n',
+      idempotencyKey: 'song-ass-pref-02',
+    });
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${songTask.id}`,
+      headers: headers(projectB.admin.cookie),
+      payload: { changes: { publishStatus: 'published', publishedAt: '2026-08-01' } },
+    });
+
+    // 2. 杂志表：校对格挂 1 份终稿 + 翻译格挂 1 份字数更多的初稿 -> prefer_proofread 选校对格，绝不跨文件取 max()
+    const magWs = (
+      await env.app.inject({
+        method: 'POST',
+        url: '/api/worksheets',
+        headers: headers(projectB.admin.cookie),
+        payload: { name: '杂志', color: 'amber', template: 'blank' },
+      })
+    ).json();
+    const magWsId: string = magWs.worksheet.id;
+    const magTransCol = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${magWsId}/columns`,
+        headers: headers(projectB.admin.cookie),
+        payload: { name: '翻译', type: 'stage' },
+      })
+    ).json();
+    const magProofCol = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${magWsId}/columns`,
+        headers: headers(projectB.admin.cookie),
+        payload: { name: '校对', type: 'stage' },
+      })
+    ).json();
+    const magTask = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${magWsId}/tasks`,
+        headers: headers(projectB.admin.cookie),
+        payload: { title: '声优访谈' },
+      })
+    ).json();
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${magTask.id}/stages/${magTransCol.id}`,
+      headers: headers(projectB.admin.cookie),
+      payload: {
+        assignees: [{ type: 'user', userId: projectB.admin.id }],
+        status: 'done',
+        baseRevision: 0,
+      },
+    });
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${magTask.id}/stages/${magProofCol.id}`,
+      headers: headers(projectB.admin.cookie),
+      payload: {
+        assignees: [{ type: 'user', userId: projectB.user.id }],
+        status: 'done',
+        baseRevision: 0,
+      },
+    });
+    // 翻译格挂初稿（字数多很多）
+    await uploadAttachment({
+      cookie: projectB.admin.cookie,
+      scope: { kind: 'stage', taskId: magTask.id, stageColumnId: magTransCol.id },
+      filename: 'draft.txt',
+      content: 'あいうえおかきくけこさしすせそ\n这是很长的未校对初稿版本一共有二十个中文字符测试\n',
+      idempotencyKey: 'workload-mag-draft-0001',
+    });
+    // 校对格挂终稿（字数较少，但必须选中校对格附件）
+    await uploadAttachment({
+      cookie: projectB.admin.cookie,
+      scope: { kind: 'stage', taskId: magTask.id, stageColumnId: magProofCol.id },
+      filename: 'proofread_v2.txt',
+      content: 'あいう\n校对定稿五字\n',
+      idempotencyKey: 'workload-mag-proof-0002',
+    });
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${magTask.id}`,
+      headers: headers(projectB.admin.cookie),
+      payload: { changes: { publishStatus: 'published', publishedAt: '2026-08-02' } },
+    });
+
+    await env.app.ctx.workloadEngine.flush();
+
+    const summary = (
+      await env.app.inject({
+        method: 'GET',
+        url: '/api/workload/summary',
+        headers: headers(projectB.admin.cookie, false),
+      })
+    ).json() as WorkloadSummaryResponse;
+
+    const songItem = summary.tasks.find((t) => t.taskId === songTask.id);
+    expect(songItem).toBeDefined();
+    if (!songItem) throw new Error('expected songItem');
+    expect(songItem.status).toBe('auto_ok');
+    expect(songItem.aiReasons).toEqual([]);
+    expect(songItem.jpChars).toBe(4); // 只取 .txt
+    expect(songItem.cnChars).toBe(4); // 只取 .txt
+    expect(songItem.durationSec).toBe(240); // 仍从 .ass 提取时长
+
+    const magItem = summary.tasks.find((t) => t.taskId === magTask.id);
+    expect(magItem).toBeDefined();
+    if (!magItem) throw new Error('expected magItem');
+    expect(magItem.status).toBe('auto_ok');
+    expect(magItem.jpChars).toBe(3); // 只取校对格附件，不跨文件取 max()
+    expect(magItem.cnChars).toBe(6);
+  });
+
+  it('未发布任务全 not_started 时不误计入、分年筛选严格跳过无日期并统计 undatedExcludedCount、别名归一化支持纯文本与已有用户合并', async () => {
+    const ws = (
+      await env.app.inject({
+        method: 'POST',
+        url: '/api/worksheets',
+        headers: headers(projectA.admin.cookie),
+        payload: { name: '总集篇测试表', color: 'sky', template: 'standard_video' },
+      })
+    ).json();
+    const wsId: string = ws.worksheet.id;
+    const colsByName = new Map<string, string>(
+      ws.columns.map((c: { id: string; name: string }) => [c.name, c.id]),
+    );
+    const transColId = colsByName.get('翻译');
+    expect(transColId).toBeDefined();
+    if (!transColId) throw new Error('expected transColId');
+
+    // 1. 未发布任务 + 作品级附件 + 所有工序格均为 not_started 且无工序级附件 -> 不计入任何人的工作量
+    const work = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${wsId}/works`,
+        headers: headers(projectA.admin.cookie),
+        payload: { name: '总集篇对轴表' },
+      })
+    ).json();
+    const unstartedTask = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${wsId}/tasks`,
+        headers: headers(projectA.admin.cookie),
+        payload: { title: '未动工段落 00:00 - 20:00', workId: work.id },
+      })
+    ).json();
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${unstartedTask.id}/stages/${transColId}`,
+      headers: headers(projectA.admin.cookie),
+      payload: {
+        assignees: [{ type: 'text', name: '不应计入者' }],
+        status: 'not_started',
+        baseRevision: 0,
+      },
+    });
+    const assBuf = Buffer.from(
+      '[Events]\nDialogue: 0,0:00:00.00,0:20:00.00,Default,,0,0,0,,测试\n',
+      'utf8',
+    );
+    const workUp = (
+      await env.app.inject({
+        method: 'POST',
+        url: '/api/uploads/sessions',
+        headers: headers(projectA.admin.cookie),
+        payload: {
+          mode: 'create_artifact',
+          scope: { kind: 'work', workId: work.id },
+          name: 'work_full.ass',
+          filename: 'work_full.ass',
+          sizeBytes: assBuf.length,
+          mimeType: 'text/plain',
+          idempotencyKey: 'unstarted-work-ass-01',
+        },
+      })
+    ).json();
+    await fetch(workUp.singlePutUrl, {
+      method: 'PUT',
+      headers: { 'content-type': workUp.mimeType },
+      body: assBuf,
+    });
+    await env.app.inject({
+      method: 'POST',
+      url: `/api/uploads/sessions/${workUp.sessionId}/complete`,
+      headers: headers(projectA.admin.cookie),
+      payload: {},
+    });
+
+    // 2. 两条已发布任务用于验证分年筛选与别名归一化（含已有 USER 合并）
+    const datedTask = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${wsId}/tasks`,
+        headers: headers(projectA.admin.cookie),
+        payload: { title: '有日期任务 00:00 - 10:00' },
+      })
+    ).json();
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${datedTask.id}/stages/${transColId}`,
+      headers: headers(projectA.admin.cookie),
+      payload: {
+        assignees: [{ type: 'user', userId: projectA.user.id }],
+        status: 'done',
+        baseRevision: 0,
+      },
+    });
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${datedTask.id}`,
+      headers: headers(projectA.admin.cookie),
+      payload: { changes: { publishStatus: 'published', publishedAt: '2025-05-01' } },
+    });
+
+    const undatedTask = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${wsId}/tasks`,
+        headers: headers(projectA.admin.cookie),
+        payload: { title: '无日期任务 00:00 - 06:00' },
+      })
+    ).json();
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${undatedTask.id}/stages/${transColId}`,
+      headers: headers(projectA.admin.cookie),
+      payload: {
+        assignees: [{ type: 'text', name: '旧马甲别名' }],
+        status: 'done',
+        baseRevision: 0,
+      },
+    });
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${undatedTask.id}`,
+      headers: headers(projectA.admin.cookie),
+      payload: { changes: { publishStatus: 'published', publishedAt: null } },
+    });
+
+    await env.app.ctx.workloadEngine.flush();
+
+    // 验证未动工任务不被计入
+    const fullSummary = (
+      await env.app.inject({
+        method: 'GET',
+        url: '/api/workload/summary',
+        headers: headers(projectA.admin.cookie, false),
+      })
+    ).json() as WorkloadSummaryResponse;
+    expect(fullSummary.tasks.find((t) => t.taskId === unstartedTask.id)).toBeUndefined();
+    expect(fullSummary.people.find((p) => p.displayName === '不应计入者')).toBeUndefined();
+    expect(fullSummary.overview.undatedExcludedCount).toBe(0);
+
+    // 验证分年筛选严格排除无日期任务，并正确计数 undatedExcludedCount
+    const filtered2025 = (
+      await env.app.inject({
+        method: 'GET',
+        url: '/api/workload/summary?from=2025-01-01&to=2025-12-31',
+        headers: headers(projectA.admin.cookie, false),
+      })
+    ).json() as WorkloadSummaryResponse;
+    expect(filtered2025.tasks.find((t) => t.taskId === datedTask.id)).toBeDefined();
+    expect(filtered2025.tasks.find((t) => t.taskId === undatedTask.id)).toBeUndefined();
+    expect(filtered2025.overview.undatedExcludedCount).toBeGreaterThanOrEqual(1);
+
+    // 验证别名归一化：同时把纯文本「旧马甲别名」和已有用户 projectA.user 的 displayName 都映射到 projectA.admin
+    const [userRow] = await env.app.ctx.db
+      .select({ displayName: schema.users.displayName })
+      .from(schema.users)
+      .where(eq(schema.users.id, projectA.user.id));
+    const [adminRow] = await env.app.ctx.db
+      .select({ displayName: schema.users.displayName })
+      .from(schema.users)
+      .where(eq(schema.users.id, projectA.admin.id));
+    if (!userRow || !adminRow) throw new Error('expected user and admin rows');
+
+    const alias1Res = await env.app.inject({
+      method: 'POST',
+      url: '/api/workload/aliases',
+      headers: headers(projectA.admin.cookie),
+      payload: {
+        aliasName: '旧马甲别名',
+        targetDisplayName: adminRow.displayName,
+        targetUserId: projectA.admin.id,
+      },
+    });
+    expect(alias1Res.statusCode).toBe(201);
+    const alias1 = alias1Res.json() as WorkloadAliasDto;
+
+    const alias2Res = await env.app.inject({
+      method: 'POST',
+      url: '/api/workload/aliases',
+      headers: headers(projectA.admin.cookie),
+      payload: {
+        aliasName: userRow.displayName,
+        targetDisplayName: adminRow.displayName,
+        targetUserId: projectA.admin.id,
+      },
+    });
+    expect(alias2Res.statusCode).toBe(201);
+    const alias2 = alias2Res.json() as WorkloadAliasDto;
+
+    const aliasesList = (
+      await env.app.inject({
+        method: 'GET',
+        url: '/api/workload/aliases',
+        headers: headers(projectA.admin.cookie, false),
+      })
+    ).json() as WorkloadAliasDto[];
+    expect(aliasesList.length).toBeGreaterThanOrEqual(2);
+
+    const mergedSummary = (
+      await env.app.inject({
+        method: 'GET',
+        url: '/api/workload/summary',
+        headers: headers(projectA.admin.cookie, false),
+      })
+    ).json() as WorkloadSummaryResponse;
+    // 纯文本别名与被合并的 user 都不再独立出现
+    expect(mergedSummary.people.find((p) => p.displayName === '旧马甲别名')).toBeUndefined();
+    expect(mergedSummary.people.find((p) => p.userId === projectA.user.id)).toBeUndefined();
+    const mergedAdmin = mergedSummary.people.find((p) => p.userId === projectA.admin.id);
+    expect(mergedAdmin).toBeDefined();
+    if (!mergedAdmin) throw new Error('expected mergedAdmin');
+    // datedTask(10分) + undatedTask(6分) 均并入 admin
+    expect(mergedAdmin.avTransMin).toBeGreaterThanOrEqual(16);
+
+    // 清理别名
+    for (const id of [alias1.id, alias2.id]) {
+      const delRes = await env.app.inject({
+        method: 'DELETE',
+        url: `/api/workload/aliases/${id}`,
+        headers: headers(projectA.admin.cookie),
+      });
+      expect(delRes.statusCode).toBe(200);
+    }
+  });
+
+  it('GET /api/workload/summary 支持按 worksheetId 单表过滤，排除表或不存在表返回空结果不报错', async () => {
+    const ws1 = (
+      await env.app.inject({
+        method: 'POST',
+        url: '/api/worksheets',
+        headers: headers(projectA.admin.cookie),
+        payload: { name: '单表过滤测试表A', color: 'sky', template: 'standard_video' },
+      })
+    ).json();
+    const ws2 = (
+      await env.app.inject({
+        method: 'POST',
+        url: '/api/worksheets',
+        headers: headers(projectA.admin.cookie),
+        payload: { name: '单表过滤测试表B', color: 'emerald', template: 'standard_video' },
+      })
+    ).json();
+    const excludedWs = (
+      await env.app.inject({
+        method: 'POST',
+        url: '/api/worksheets',
+        headers: headers(projectA.admin.cookie),
+        payload: { name: '直播与转播_单表过滤', color: 'rose', template: 'blank' },
+      })
+    ).json();
+
+    const t1 = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${ws1.worksheet.id}/tasks`,
+        headers: headers(projectA.admin.cookie),
+        payload: { title: '表A任务 00:00 - 08:00' },
+      })
+    ).json();
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${t1.id}`,
+      headers: headers(projectA.admin.cookie),
+      payload: { changes: { publishStatus: 'published' } },
+    });
+
+    const t2 = (
+      await env.app.inject({
+        method: 'POST',
+        url: `/api/worksheets/${ws2.worksheet.id}/tasks`,
+        headers: headers(projectA.admin.cookie),
+        payload: { title: '表B任务 00:00 - 12:00' },
+      })
+    ).json();
+    await env.app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${t2.id}`,
+      headers: headers(projectA.admin.cookie),
+      payload: { changes: { publishStatus: 'published' } },
+    });
+
+    await env.app.ctx.workloadEngine.flush();
+
+    // 1. 仅查询 ws1
+    const res1 = await env.app.inject({
+      method: 'GET',
+      url: `/api/workload/summary?worksheetId=${ws1.worksheet.id}`,
+      headers: headers(projectA.admin.cookie, false),
+    });
+    expect(res1.statusCode).toBe(200);
+    const body1 = res1.json() as WorkloadSummaryResponse;
+    expect(body1.tasks).toHaveLength(1);
+    expect(body1.tasks[0]?.taskId).toBe(t1.id);
+    expect(body1.tasks[0]?.worksheetId).toBe(ws1.worksheet.id);
+    expect(body1.overview.totalTasks).toBe(1);
+
+    // 2. 查询 excluded 类型工作表返回空列表而非报错
+    const resExcluded = await env.app.inject({
+      method: 'GET',
+      url: `/api/workload/summary?worksheetId=${excludedWs.worksheet.id}`,
+      headers: headers(projectA.admin.cookie, false),
+    });
+    expect(resExcluded.statusCode).toBe(200);
+    const bodyExcluded = resExcluded.json() as WorkloadSummaryResponse;
+    expect(bodyExcluded.tasks).toEqual([]);
+    expect(bodyExcluded.overview.totalTasks).toBe(0);
+
+    // 3. 查询不存在的 UUID 也返回空列表而非报错
+    const resMissing = await env.app.inject({
+      method: 'GET',
+      url: '/api/workload/summary?worksheetId=00000000-0000-4000-8000-000000000000',
+      headers: headers(projectA.admin.cookie, false),
+    });
+    expect(resMissing.statusCode).toBe(200);
+    const bodyMissing = resMissing.json() as WorkloadSummaryResponse;
+    expect(bodyMissing.tasks).toEqual([]);
+    expect(bodyMissing.overview.totalTasks).toBe(0);
   });
 });

@@ -549,10 +549,13 @@ export function readXlsxWorkbook(buffer: Uint8Array): XlsxWorkbook {
         let text = '';
 
         if (valueType === 's') {
-          const idx = Number(extractTextFromT(cNode.v));
-          const str = Number.isFinite(idx) ? (sharedStrings[idx] ?? '') : '';
-          rawValue = str;
-          text = normalizeCellText(str);
+          const rawIdx = cNode.v !== undefined ? extractTextFromT(cNode.v).trim() : '';
+          if (rawIdx !== '') {
+            const idx = Number(rawIdx);
+            const str = Number.isInteger(idx) && idx >= 0 ? (sharedStrings[idx] ?? '') : '';
+            rawValue = str;
+            text = normalizeCellText(str);
+          }
         } else if (valueType === 'inlineStr') {
           const isNode = cNode.is;
           let str = '';
@@ -572,7 +575,8 @@ export function readXlsxWorkbook(buffer: Uint8Array): XlsxWorkbook {
         } else if (cNode.v !== undefined) {
           const str = extractTextFromT(cNode.v);
           rawValue = str;
-          const num = Number(str);
+          const trimmed = str.trim();
+          const num = trimmed !== '' ? Number(trimmed) : Number.NaN;
           if (Number.isFinite(num)) {
             if (isDurationNumFmt(numFmtId, formatCode)) {
               text =

@@ -155,6 +155,67 @@ export function parsePlainText(text: string): CharCountResult {
 }
 
 /**
+ * 解析 .md 文件：基础去除 Markdown 标题符号、代码块围栏、链接 URL 与引用/列表前缀后统计日中字数。
+ */
+export function parseMarkdownText(text: string): CharCountResult {
+  const lines: string[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || /^```/.test(trimmed) || /^---+$/.test(trimmed)) continue;
+    const cleaned = trimmed
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^>\s*/, '')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/[`*_~]/g, '');
+    if (cleaned.trim()) {
+      lines.push(cleaned);
+    }
+  }
+  return countJpAndCnChars(lines.join('\n'));
+}
+
+/**
+ * 解析 .lrc 歌词文件：去除 [00:00.00] 时间戳与元信息标签，统计日中字数与最大时间戳时长。
+ */
+export function parseLrcText(text: string): {
+  cnChars: number;
+  jpChars: number;
+  durationSec: number;
+} {
+  let maxSec = 0;
+  const contentLines: string[] = [];
+  const tsGlobalRe = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+  const metaLineRe = /^\[(?:ti|ar|al|au|by|offset|re|ve|length):[^\]]*\]$/i;
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || metaLineRe.test(line)) continue;
+    for (const m of line.matchAll(tsGlobalRe)) {
+      const mins = Number(m[1]);
+      const secs = Number(m[2]);
+      const fracStr = m[3] ?? '0';
+      const frac = Number(`0.${fracStr}`);
+      const total = mins * 60 + secs + frac;
+      if (total > maxSec && total < 24 * 3600) {
+        maxSec = total;
+      }
+    }
+    const stripped = line.replace(tsGlobalRe, '').trim();
+    if (stripped) {
+      contentLines.push(stripped);
+    }
+  }
+
+  const { jpChars, cnChars } = countJpAndCnChars(contentLines.join('\n'));
+  return {
+    cnChars,
+    jpChars,
+    durationSec: Math.round(maxSec),
+  };
+}
+
+/**
  * 解析 .docx（ZIP 内的 word/document.xml）提取段落文本并统计日中字数。
  */
 export function parseDocxBuffer(buf: Buffer): { cnChars: number; jpChars: number } {
@@ -187,10 +248,116 @@ export function parseDocxBuffer(buf: Buffer): { cnChars: number; jpChars: number
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
 
+const ZIP_EOCD_SIG = 0x06054b50;
+const ZIP64_LOCATOR_SIG = 0x07064b50;
+const ZIP64_EOCD_SIG = 0x06064b50;
+const ZIP_CD_HEADER_SIG = 0x02014b50;
+
+export interface ZipCentralDirectoryInfo {
+  offset: number;
+  size: number;
+}
+
 /**
- * 统计 .zip 压缩包内的图片张数（忽略 __MACOSX 与隐藏文件）。
+ * 从 ZIP 尾部字节缓冲区（至少覆盖 EOCD，最大 65557 字节）中定位 Central Directory 的偏移与大小。
+ * 支持标准 ZIP 与常见 ZIP64 压缩包，无需解压文件内容。
  */
-export function parseZipImageCount(buf: Buffer): number {
+export function findZipCentralDirectoryInfo(
+  tailBuf: Buffer,
+  totalFileSize: number,
+): ZipCentralDirectoryInfo | null {
+  if (tailBuf.length < 22) return null;
+  const minPos = Math.max(0, tailBuf.length - 65557);
+  let eocdPos = -1;
+  for (let i = tailBuf.length - 22; i >= minPos; i--) {
+    if (tailBuf.readUInt32LE(i) === ZIP_EOCD_SIG) {
+      const commentLen = tailBuf.readUInt16LE(i + 20);
+      if (i + 22 + commentLen === tailBuf.length) {
+        eocdPos = i;
+        break;
+      }
+    }
+  }
+  if (eocdPos < 0) return null;
+
+  let cdSize = tailBuf.readUInt32LE(eocdPos + 12);
+  let cdOffset = tailBuf.readUInt32LE(eocdPos + 16);
+
+  // ZIP64 支持：若 32 位字段为 0xffffffff 且尾部缓冲区包含 ZIP64 EOCD Locator/Record
+  if (cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    const locatorPos = eocdPos - 20;
+    if (locatorPos >= 0 && tailBuf.readUInt32LE(locatorPos) === ZIP64_LOCATOR_SIG) {
+      const zip64EocdAbsOffset = Number(tailBuf.readBigUInt64LE(locatorPos + 8));
+      const tailStartAbsOffset = totalFileSize - tailBuf.length;
+      const zip64LocalPos = zip64EocdAbsOffset - tailStartAbsOffset;
+      if (
+        zip64LocalPos >= 0 &&
+        zip64LocalPos + 56 <= tailBuf.length &&
+        tailBuf.readUInt32LE(zip64LocalPos) === ZIP64_EOCD_SIG
+      ) {
+        cdSize = Number(tailBuf.readBigUInt64LE(zip64LocalPos + 40));
+        cdOffset = Number(tailBuf.readBigUInt64LE(zip64LocalPos + 48));
+      } else {
+        return null;
+      }
+    } else {
+      return null;
+    }
+  }
+
+  if (
+    !Number.isFinite(cdOffset) ||
+    !Number.isFinite(cdSize) ||
+    cdOffset < 0 ||
+    cdSize < 0 ||
+    cdOffset + cdSize > totalFileSize
+  ) {
+    return null;
+  }
+
+  return { offset: cdOffset, size: cdSize };
+}
+
+/**
+ * 仅扫描 ZIP Central Directory 字节流中的文件名列表，统计图片张数（不解压任何文件内容）。
+ * 忽略目录、__MACOSX 与隐藏文件。
+ */
+export function parseZipCentralDirectoryImageCount(cdBuf: Buffer): number {
+  let offset = 0;
+  let count = 0;
+  while (offset + 46 <= cdBuf.length) {
+    if (cdBuf.readUInt32LE(offset) !== ZIP_CD_HEADER_SIG) {
+      break;
+    }
+    const nameLen = cdBuf.readUInt16LE(offset + 28);
+    const extraLen = cdBuf.readUInt16LE(offset + 30);
+    const commentLen = cdBuf.readUInt16LE(offset + 32);
+    const nameStart = offset + 46;
+    const nameEnd = nameStart + nameLen;
+    if (nameEnd > cdBuf.length) break;
+
+    const name = cdBuf.subarray(nameStart, nameEnd).toString('utf8');
+    if (!name.endsWith('/') && !name.includes('__MACOSX/')) {
+      const base = name.split('/').pop() ?? '';
+      if (base && !base.startsWith('.') && IMAGE_EXT_RE.test(base)) {
+        count++;
+      }
+    }
+
+    offset = nameEnd + extraLen + commentLen;
+  }
+  return count;
+}
+
+/**
+ * 从完整 ZIP Buffer 中直接读取 EOCD + Central Directory 统计图片张数（不解压文件内容）。
+ */
+export function parseZipImageCountFromBuffer(buf: Buffer): number {
+  const info = findZipCentralDirectoryInfo(buf, buf.length);
+  if (info) {
+    return parseZipCentralDirectoryImageCount(buf.subarray(info.offset, info.offset + info.size));
+  }
+  // 极少数非常规包回退到 fflate
   const entries = unzipSync(new Uint8Array(buf));
   let count = 0;
   for (const name of Object.keys(entries)) {
@@ -203,6 +370,13 @@ export function parseZipImageCount(buf: Buffer): number {
     }
   }
   return count;
+}
+
+/**
+ * 统计 .zip 压缩包内的图片张数（忽略 __MACOSX 与隐藏文件）。
+ */
+export function parseZipImageCount(buf: Buffer): number {
+  return parseZipImageCountFromBuffer(buf);
 }
 
 export function isImageFilename(filename: string): boolean {
