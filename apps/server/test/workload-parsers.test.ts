@@ -1,9 +1,11 @@
 import { zipSync } from 'fflate';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildWbiMixinKey,
   clearBiliCache,
   fetchBiliDynamicPicCount,
   fetchBiliVideoDurationSec,
+  signWbiParams,
 } from '../src/workload/bili.js';
 import {
   classifyWorksheet,
@@ -184,11 +186,48 @@ describe('bili fetcher resilience & caching', () => {
     vi.restoreAllMocks();
   });
 
-  it('retries on HTTP 412 and never caches null failures, only caches valid results', async () => {
-    let callCount = 0;
-    const fetchMock = vi.fn(async () => {
-      callCount++;
-      if (callCount <= 3) {
+  it('builds 32-char WBI mixin key and signs query params with w_rid and wts', () => {
+    const imgKey = '7cd084941338484aae1ad9425b84077c';
+    const subKey = '4932caff0ff746eab6f01bf08b70ac45';
+    const mixinKey = buildWbiMixinKey(imgKey, subKey);
+    expect(mixinKey).toBe('ea1db124af3c7062474693fa704f4ff8');
+    const signed = signWbiParams({ bvid: 'BV1xx411c7mD' }, mixinKey, 1700000000);
+    expect(signed).toContain('bvid=BV1xx411c7mD');
+    expect(signed).toContain('web_location=1550101');
+    expect(signed).toContain('wts=1700000000');
+    expect(signed).toMatch(/&w_rid=[0-9a-f]{32}$/);
+  });
+
+  it('prewarms buvid + WBI, retries on HTTP 412 without caching null, and caches valid results', async () => {
+    let viewCalls = 0;
+    let lastViewUrl = '';
+    let lastViewHeaders: Record<string, string> | undefined;
+
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/x/frontend/finger/spi')) {
+        return new Response(JSON.stringify({ code: 0, data: { b_3: 'B3_TEST', b_4: 'B4_TEST' } }), {
+          status: 200,
+        });
+      }
+      if (url.includes('/x/web-interface/nav')) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              wbi_img: {
+                img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+                sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png',
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      viewCalls++;
+      lastViewUrl = url;
+      lastViewHeaders = init?.headers as Record<string, string> | undefined;
+      if (viewCalls <= 3) {
         return new Response('Precondition Failed', { status: 412 });
       }
       return new Response(JSON.stringify({ code: 0, data: { duration: 420 } }), {
@@ -199,26 +238,36 @@ describe('bili fetcher resilience & caching', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     // 第一次调用连续 3 次 412 -> 返回 null，但不缓存 null
-    const first = await fetchBiliVideoDurationSec('BV1xx411c7mD', { retryBaseMs: 5 });
+    const first = await fetchBiliVideoDurationSec('BV1xx411c7mD', { retryBaseMs: 2 });
     expect(first).toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(viewCalls).toBe(3);
 
-    // 第二次调用接口恢复 -> 成功拿到 420 并写入缓存
-    const second = await fetchBiliVideoDurationSec('BV1xx411c7mD', { retryBaseMs: 5 });
+    // 第二次调用接口恢复 -> 成功拿到 420 并写入缓存，且携带 buvid Cookie 与 WBI 签名
+    const second = await fetchBiliVideoDurationSec('BV1xx411c7mD', { retryBaseMs: 2 });
     expect(second).toBe(420);
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(viewCalls).toBe(4);
+    expect(lastViewUrl).toMatch(/w_rid=[0-9a-f]{32}/);
+    const headersObj = lastViewHeaders as Record<string, string>;
+    expect(headersObj.Cookie).toContain('buvid3=B3_TEST');
+    expect(headersObj.Referer).toBe('https://www.bilibili.com/');
 
     // 第三次调用命中缓存，不再发起网络请求
-    const third = await fetchBiliVideoDurationSec('BV1xx411c7mD', { retryBaseMs: 5 });
+    const third = await fetchBiliVideoDurationSec('BV1xx411c7mD', { retryBaseMs: 2 });
     expect(third).toBe(420);
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(viewCalls).toBe(4);
   });
 
   it('does not cache dynamic pic count failures and caches positive count', async () => {
-    let calls = 0;
-    const fetchMock = vi.fn(async () => {
-      calls++;
-      if (calls <= 3) {
+    let dynCalls = 0;
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.includes('/x/frontend/finger/spi')) {
+        return new Response(JSON.stringify({ code: 0, data: { b_3: 'B3_DYN', b_4: 'B4_DYN' } }), {
+          status: 200,
+        });
+      }
+      dynCalls++;
+      if (dynCalls <= 3) {
         return new Response(JSON.stringify({ code: -352 }), { status: 200 });
       }
       return new Response(
@@ -239,17 +288,18 @@ describe('bili fetcher resilience & caching', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const first = await fetchBiliDynamicPicCount('123456789012', { retryBaseMs: 5 });
+    // 连续 3 次 -352 风控码触发重试后仍返回 null 且不缓存
+    const first = await fetchBiliDynamicPicCount('123456789012', { retryBaseMs: 2 });
     expect(first).toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(1); // 200 OK 返回 code != 0 不重试但绝不缓存
+    expect(dynCalls).toBe(3);
 
-    // 重置 calls 到第 4 次返回成功
-    calls = 3;
-    const second = await fetchBiliDynamicPicCount('123456789012', { retryBaseMs: 5 });
+    // 下一次调用恢复 -> 成功拿到 4 并写入缓存
+    const second = await fetchBiliDynamicPicCount('123456789012', { retryBaseMs: 2 });
     expect(second).toBe(4);
+    expect(dynCalls).toBe(4);
 
-    const third = await fetchBiliDynamicPicCount('123456789012', { retryBaseMs: 5 });
+    const third = await fetchBiliDynamicPicCount('123456789012', { retryBaseMs: 2 });
     expect(third).toBe(4);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(dynCalls).toBe(4);
   });
 });
