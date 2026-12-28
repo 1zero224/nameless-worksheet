@@ -1743,6 +1743,7 @@ export class WorkloadEngine {
       items.push({
         taskId: task.id,
         title: task.title,
+        workId: work?.id ?? null,
         workTitle: work?.name ?? null,
         publishedAt: task.publishedAt ?? work?.publishedAt ?? null,
         status: displayStatus,
@@ -2342,7 +2343,8 @@ export class WorkloadEngine {
                   inArray(schema.tasks.worksheetId, includedWsIds),
                   isNull(schema.tasks.deletedAt),
                 ),
-              ),
+              )
+              .orderBy(asc(schema.tasks.sortOrder), asc(schema.tasks.id)),
             this.#db
               .select()
               .from(schema.stageCells)

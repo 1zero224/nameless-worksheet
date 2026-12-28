@@ -91,6 +91,7 @@ export interface WorkloadRuleSetsResponse {
 export interface WorkloadRulePreviewItemDto {
   taskId: string;
   title: string;
+  workId: string | null;
   workTitle: string | null;
   publishedAt: string | null;
   status: WorkloadSnapshotStatus;

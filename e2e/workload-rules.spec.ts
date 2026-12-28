@@ -162,11 +162,23 @@ test.describe('工作量统计（/workload）：统计总览、可复用规则�
 
     const workbenchTable = page.getByTestId('workload-workbench-table');
     await expect(workbenchTable).toBeVisible();
-    const taskRow = page
+    const workGroup = page.getByTestId('workload-work-group').filter({ hasText: '工作量试跑作品' });
+    await expect(workGroup).toHaveCount(1);
+    await expect(workGroup).toContainText('1 条任务');
+    await expect(workGroup).toContainText('小计：15 分');
+
+    const taskRow = workGroup
       .getByTestId('workload-workbench-row')
       .filter({ hasText: 'P1 0:00:00 - 0:15:00' });
     await expect(taskRow).toHaveCount(1);
     await expect(taskRow).toContainText('15 分');
+
+    // 验证作品分组可折叠/展开
+    const groupToggle = workGroup.getByTestId('workload-work-group-toggle');
+    await groupToggle.click();
+    await expect(taskRow).toHaveCount(0);
+    await groupToggle.click();
+    await expect(taskRow).toHaveCount(1);
 
     // 点击核对台任务行 -> 右侧滑出 TaskDetailDrawer 且展示工作量解析明细卡片
     await taskRow.click();
