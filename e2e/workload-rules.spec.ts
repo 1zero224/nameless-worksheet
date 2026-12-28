@@ -95,19 +95,32 @@ test.describe('工作量统计（/workload）：统计总览、可复用规则�
     expect(taskRes.status()).toBe(201);
     const task = (await taskRes.json()) as { id: string };
 
+    // 再创建 1 条无所属作品的独立任务，验证原表顺序下直接以一级卡片展示（不套未分组盒子）
+    const standaloneTaskRes = await request.post(`${ORIGIN}/api/worksheets/${worksheet.id}/tasks`, {
+      headers: { cookie: admin.cookie, origin: ORIGIN },
+      data: { title: '独立任务 0:00:00 - 0:08:00' },
+    });
+    expect(standaloneTaskRes.status()).toBe(201);
+    const standaloneTask = (await standaloneTaskRes.json()) as { id: string };
+
     // 将全部工序列设为已完成，确保 published_or_done 模式下必被纳入试跑预览
     const stageCols = columns.filter((c) => c.type === 'stage');
     expect(stageCols.length).toBeGreaterThan(0);
-    for (const col of stageCols) {
-      const patchRes = await request.patch(`${ORIGIN}/api/tasks/${task.id}/stages/${col.id}`, {
-        headers: { cookie: admin.cookie, origin: ORIGIN },
-        data: {
-          assignees: [{ type: 'user', userId: admin.userId }],
-          status: 'done',
-          baseRevision: 0,
-        },
-      });
-      expect(patchRes.ok()).toBe(true);
+    for (const targetTaskId of [task.id, standaloneTask.id]) {
+      for (const col of stageCols) {
+        const patchRes = await request.patch(
+          `${ORIGIN}/api/tasks/${targetTaskId}/stages/${col.id}`,
+          {
+            headers: { cookie: admin.cookie, origin: ORIGIN },
+            data: {
+              assignees: [{ type: 'user', userId: admin.userId }],
+              status: 'done',
+              baseRevision: 0,
+            },
+          },
+        );
+        expect(patchRes.ok()).toBe(true);
+      }
     }
 
     // 1. 桌面端：管理员登录并点击顶栏进入 /workload
@@ -162,10 +175,18 @@ test.describe('工作量统计（/workload）：统计总览、可复用规则�
 
     const workbenchTable = page.getByTestId('workload-workbench-table');
     await expect(workbenchTable).toBeVisible();
+    await expect(workbenchTable).not.toContainText('未分组任务');
+
     const workGroup = page.getByTestId('workload-work-group').filter({ hasText: '工作量试跑作品' });
     await expect(workGroup).toHaveCount(1);
     await expect(workGroup).toContainText('1 条任务');
     await expect(workGroup).toContainText('小计：15 分');
+
+    const standaloneCard = page
+      .getByTestId('workload-standalone-card')
+      .filter({ hasText: '独立任务 0:00:00 - 0:08:00' });
+    await expect(standaloneCard).toHaveCount(1);
+    await expect(standaloneCard).toContainText('8 分');
 
     const taskRow = workGroup
       .getByTestId('workload-workbench-row')

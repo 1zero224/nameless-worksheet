@@ -20,6 +20,17 @@ export type WorkloadStandardStage =
   | 'typeset'
   | 'weekly_part';
 
+export interface WorkloadStageMetricOverride {
+  durationSec?: number;
+  cnChars?: number;
+  jpChars?: number;
+  pageCount?: number;
+}
+
+export type WorkloadStageOverrides = Partial<
+  Record<WorkloadStandardStage, WorkloadStageMetricOverride>
+>;
+
 export const WORKLOAD_CATEGORY_LABELS: Record<WorkloadCategory, string> = {
   av: '音视频',
   comic: '漫画',
@@ -182,6 +193,7 @@ export interface TaskWorkloadItemDto {
   cnChars: number;
   jpChars: number;
   pageCount: number;
+  stageOverrides: WorkloadStageOverrides;
   stageAssignees: Record<string, string[]>;
   evidence: string[];
   aiReasons: string[];
@@ -250,6 +262,7 @@ export interface UpdateTaskWorkloadBody {
   cnChars?: number;
   jpChars?: number;
   pageCount?: number;
+  stageOverrides?: WorkloadStageOverrides;
   manualOverride?: boolean;
 }
 

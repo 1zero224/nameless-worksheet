@@ -13,6 +13,8 @@ import type {
   WorkloadRuleSetDto,
   WorkloadRuleSetsResponse,
   WorkloadSnapshotStatus,
+  WorkloadStageOverrides,
+  WorkloadStandardStage,
   WorkloadSummaryResponse,
   WorkloadTextSource,
   WorkloadWorksheetBindingDto,
@@ -22,6 +24,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { Config } from '../config.js';
 import { type Db, schema } from '../db/index.js';
 import { AppError, uniqueViolation } from '../errors.js';
+import { ascC } from '../modules/helpers.js';
 import type { EventBus, StoredRealtimeEvent } from '../realtime/bus.js';
 import type { StorageDriver } from '../storage/driver.js';
 import { type AiJudgeAttachmentCandidate, runWorkloadAiJudge } from './ai-judge.js';
@@ -1450,6 +1453,7 @@ export class WorkloadEngine {
         cnChars: evaluated.cnChars,
         jpChars: evaluated.jpChars,
         pageCount: evaluated.pageCount,
+        stageOverrides: {},
         evidence: evaluated.evidence,
         aiReasons: evaluated.aiReasons,
         missingReasons: evaluated.missingReasons,
@@ -1467,6 +1471,7 @@ export class WorkloadEngine {
           cnChars: evaluated.cnChars,
           jpChars: evaluated.jpChars,
           pageCount: evaluated.pageCount,
+          stageOverrides: {},
           evidence: evaluated.evidence,
           aiReasons: evaluated.aiReasons,
           missingReasons: evaluated.missingReasons,
@@ -1586,7 +1591,7 @@ export class WorkloadEngine {
             isNull(schema.tasks.deletedAt),
           ),
         )
-        .orderBy(asc(schema.tasks.sortOrder), asc(schema.tasks.id)),
+        .orderBy(ascC(schema.tasks.sortOrder), asc(schema.tasks.id)),
       this.#db
         .select()
         .from(schema.works)
@@ -1820,9 +1825,38 @@ export class WorkloadEngine {
     const cnChars = body.cnChars ?? existing?.cnChars ?? 0;
     const jpChars = body.jpChars ?? existing?.jpChars ?? 0;
     const pageCount = body.pageCount ?? existing?.pageCount ?? 0;
+
+    const sanitizeStageOverrides = (
+      raw: WorkloadStageOverrides | undefined,
+    ): WorkloadStageOverrides => {
+      if (!raw) return {};
+      const out: WorkloadStageOverrides = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (!v || typeof v !== 'object') continue;
+        const entry: {
+          durationSec?: number;
+          cnChars?: number;
+          jpChars?: number;
+          pageCount?: number;
+        } = {};
+        if (typeof v.durationSec === 'number') entry.durationSec = v.durationSec;
+        if (typeof v.cnChars === 'number') entry.cnChars = v.cnChars;
+        if (typeof v.jpChars === 'number') entry.jpChars = v.jpChars;
+        if (typeof v.pageCount === 'number') entry.pageCount = v.pageCount;
+        if (Object.keys(entry).length > 0) {
+          out[k as WorkloadStandardStage] = entry;
+        }
+      }
+      return out;
+    };
+    const stageOverrides: WorkloadStageOverrides =
+      body.stageOverrides !== undefined
+        ? sanitizeStageOverrides(body.stageOverrides)
+        : (existing?.stageOverrides ?? {});
+
     const evidence = [
       ...(existing?.evidence ?? []).filter((e) => !e.startsWith('手动修正')),
-      '手动修正',
+      Object.keys(stageOverrides).length > 0 ? '手动修正（含按工序单独指定）' : '手动修正',
     ];
 
     await this.#db
@@ -1837,6 +1871,7 @@ export class WorkloadEngine {
         cnChars,
         jpChars,
         pageCount,
+        stageOverrides,
         evidence,
         aiReasons: [],
         missingReasons: [],
@@ -1853,6 +1888,7 @@ export class WorkloadEngine {
           cnChars,
           jpChars,
           pageCount,
+          stageOverrides,
           evidence,
           aiReasons: [],
           missingReasons: [],
@@ -2344,7 +2380,7 @@ export class WorkloadEngine {
                   isNull(schema.tasks.deletedAt),
                 ),
               )
-              .orderBy(asc(schema.tasks.sortOrder), asc(schema.tasks.id)),
+              .orderBy(ascC(schema.tasks.sortOrder), asc(schema.tasks.id)),
             this.#db
               .select()
               .from(schema.stageCells)
@@ -2564,51 +2600,58 @@ export class WorkloadEngine {
       else if (status === 'missing_source') missingSource++;
       else if (status === 'manual') manual++;
 
-      // Aggregate per person
-      const exactMin = durationSec / 60;
+      // Aggregate per person (supporting per-stage metric overrides)
+      const stageOverrides = snap?.stageOverrides ?? {};
 
       for (const [st, people] of stageAssigneesByStd.entries()) {
         const n = people.length;
         if (n === 0) continue;
+        const ov = stageOverrides[st];
+        const stageDurationSec = ov?.durationSec ?? durationSec;
+        const stageExactMin = stageDurationSec / 60;
+        const stageJpChars = ov?.jpChars ?? jpChars;
+        const stageCnChars = ov?.cnChars ?? cnChars;
+        const stagePageCount = ov?.pageCount ?? pageCount;
+
         for (const p of people) {
           const agg = getOrCreatePerson(p);
           if (category === 'av') {
-            if (st === 'timing') agg.avTimingMin += exactMin / n;
-            else if (st === 'trans') agg.avTransMin += exactMin / n;
-            else if (st === 'proof') agg.avProofMin += exactMin / n;
-            else if (st === 'post') agg.avPostMin += exactMin / n;
+            if (st === 'timing') agg.avTimingMin += stageExactMin / n;
+            else if (st === 'trans') agg.avTransMin += stageExactMin / n;
+            else if (st === 'proof') agg.avProofMin += stageExactMin / n;
+            else if (st === 'post') agg.avPostMin += stageExactMin / n;
           } else if (category === 'comic') {
             if (st === 'trans') {
-              agg.comicTransPages += pageCount / n;
+              agg.comicTransPages += stagePageCount / n;
               agg.comicTransPieces += 1;
             } else if (st === 'proof') {
-              agg.comicProofPages += pageCount / n;
+              agg.comicProofPages += stagePageCount / n;
               agg.comicProofPieces += 1;
             } else if (st === 'typeset') {
-              agg.comicTypesetPages += pageCount / n;
+              agg.comicTypesetPages += stagePageCount / n;
               agg.comicTypesetPieces += 1;
             }
           } else if (category === 'magazine') {
             if (st === 'trans') {
-              agg.magTransJpChars += jpChars / n;
-              agg.magTransCnChars += cnChars / n;
+              agg.magTransJpChars += stageJpChars / n;
+              agg.magTransCnChars += stageCnChars / n;
             } else if (st === 'proof') {
-              agg.magProofJpChars += jpChars / n;
-              agg.magProofCnChars += cnChars / n;
+              agg.magProofJpChars += stageJpChars / n;
+              agg.magProofCnChars += stageCnChars / n;
             } else if (st === 'typeset') {
-              agg.magTypesetPages += pageCount / n;
+              agg.magTypesetPages += stagePageCount / n;
             }
           } else if (category === 'song') {
             if (st === 'trans') {
               agg.songTransCount += 1;
-              agg.songTransMin += exactMin / n;
-              agg.songTransJpChars += jpChars / n;
-              agg.songTransCnChars += cnChars / n;
+              agg.songTransMin += stageExactMin / n;
+              agg.songTransJpChars += stageJpChars / n;
+              agg.songTransCnChars += stageCnChars / n;
             } else if (st === 'proof') {
               agg.songProofCount += 1;
-              agg.songProofMin += exactMin / n;
-              agg.songProofJpChars += jpChars / n;
-              agg.songProofCnChars += cnChars / n;
+              agg.songProofMin += stageExactMin / n;
+              agg.songProofJpChars += stageJpChars / n;
+              agg.songProofCnChars += stageCnChars / n;
             }
           } else if (category === 'weekly' && st === 'weekly_part') {
             agg.weeklyPieces += 1;
@@ -2637,6 +2680,7 @@ export class WorkloadEngine {
         cnChars,
         jpChars,
         pageCount,
+        stageOverrides,
         stageAssignees: stageAssigneesDto,
         evidence: snap?.evidence ?? [],
         aiReasons: snap?.aiReasons ?? [],

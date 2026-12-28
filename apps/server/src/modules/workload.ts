@@ -43,6 +43,18 @@ const recomputeBodySchema = z.object({
   ruleSetId: z.uuid().optional(),
 });
 
+const stageMetricOverrideSchema = z.object({
+  durationSec: z
+    .number()
+    .int()
+    .min(0)
+    .max(86400 * 10)
+    .optional(),
+  cnChars: z.number().int().min(0).max(10_000_000).optional(),
+  jpChars: z.number().int().min(0).max(10_000_000).optional(),
+  pageCount: z.number().int().min(0).max(10_000).optional(),
+});
+
 const updateTaskWorkloadSchema = z.object({
   category: categoryEnum.optional(),
   durationSec: z
@@ -54,6 +66,7 @@ const updateTaskWorkloadSchema = z.object({
   cnChars: z.number().int().min(0).max(10_000_000).optional(),
   jpChars: z.number().int().min(0).max(10_000_000).optional(),
   pageCount: z.number().int().min(0).max(10_000).optional(),
+  stageOverrides: z.partialRecord(standardStageEnum, stageMetricOverrideSchema).optional(),
   manualOverride: z.boolean().optional(),
 });
 

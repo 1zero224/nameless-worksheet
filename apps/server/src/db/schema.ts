@@ -4,6 +4,7 @@ import type {
   WorkloadCategory,
   WorkloadRuleConfig,
   WorkloadSnapshotStatus,
+  WorkloadStageOverrides,
 } from '@nw/shared';
 import { isNotNull, isNull, sql } from 'drizzle-orm';
 import {
@@ -683,6 +684,10 @@ export const taskWorkloadSnapshots = pgTable(
     cnChars: integer('cn_chars').notNull().default(0),
     jpChars: integer('jp_chars').notNull().default(0),
     pageCount: integer('page_count').notNull().default(0),
+    stageOverrides: jsonb('stage_overrides')
+      .$type<WorkloadStageOverrides>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     evidence: jsonb('evidence').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
     aiReasons: jsonb('ai_reasons').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
     missingReasons: jsonb('missing_reasons').$type<string[]>().notNull().default(sql`'[]'::jsonb`),

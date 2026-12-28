@@ -303,14 +303,38 @@ describe('事件驱动工作量自动统计（/api/workload/*）', () => {
     expect(userStats?.avTransMin).toBe(5);
     expect(userStats?.avPostMin).toBe(10);
 
-    // 8. 手动修正锁定 & 解除恢复自动解析
+    // 8. 手动修正锁定（含按工序单独覆盖）& 解除恢复自动解析
     const patchRes = await env.app.inject({
       method: 'PATCH',
       url: `/api/workload/tasks/${taskId}`,
       headers: headers(projectA.admin.cookie),
-      payload: { durationSec: 1200, cnChars: 500, manualOverride: true },
+      payload: {
+        durationSec: 1200,
+        cnChars: 500,
+        stageOverrides: {
+          trans: { durationSec: 480 }, // 翻译仅 8 分钟，2 人均分各 4 分钟；时轴/后期仍沿用基准 20 分钟
+        },
+        manualOverride: true,
+      },
     });
     expect(patchRes.statusCode).toBe(200);
+
+    const afterOverride = (
+      await env.app.inject({
+        method: 'GET',
+        url: '/api/workload/summary',
+        headers: headers(projectA.admin.cookie, false),
+      })
+    ).json() as WorkloadSummaryResponse;
+    const adminOverridden = afterOverride.people.find((p) => p.userId === projectA.admin.id);
+    const userOverridden = afterOverride.people.find((p) => p.userId === projectA.user.id);
+    expect(adminOverridden?.avTimingMin).toBe(20);
+    expect(adminOverridden?.avTransMin).toBe(4);
+    expect(userOverridden?.avTransMin).toBe(4);
+    expect(userOverridden?.avPostMin).toBe(20);
+    expect(afterOverride.tasks.find((t) => t.taskId === taskId)?.stageOverrides).toEqual({
+      trans: { durationSec: 480 },
+    });
 
     const recomputeRes = await env.app.inject({
       method: 'POST',
@@ -320,7 +344,7 @@ describe('事件驱动工作量自动统计（/api/workload/*）', () => {
     });
     expect(recomputeRes.json().skippedManual).toBe(1);
 
-    // 恢复自动解析
+    // 恢复自动解析（同时清空 stageOverrides）
     await env.app.inject({
       method: 'PATCH',
       url: `/api/workload/tasks/${taskId}`,
@@ -338,6 +362,7 @@ describe('事件驱动工作量自动统计（/api/workload/*）', () => {
     expect(avItem?.status).toBe('auto_ok');
     expect(avItem?.durationSec).toBe(600);
     expect(avItem?.cnChars).toBe(0);
+    expect(avItem?.stageOverrides).toEqual({});
 
     // 9. 项目隔离：projectB 看不到 projectA 的数据
     const bSummary = (
