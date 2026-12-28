@@ -44,10 +44,13 @@ function parseAssTimestampSec(ts: string): number {
 
 /**
  * 解析 .ass 字幕：跳过矢量绘图/遮罩路径行与 0:00:00→1:00:00 占位层，提取有效时长与日中字数。
+ * 若最早有效台词起始时间显著偏后（>= 180 秒且占总结束时间 >= 20%），视为中后段分段轴，按跨度（maxEnd - minStart）计入。
  */
 export function parseAssText(text: string): SubtitleParseResult {
   let maxNormalEndSec = 0;
+  let minNormalStartSec = Number.POSITIVE_INFINITY;
   let maxAnyEndSec = 0;
+  let minAnyStartSec = Number.POSITIVE_INFINITY;
   const dialogueLines: string[] = [];
 
   for (const rawLine of text.split(/\r?\n/)) {
@@ -86,19 +89,31 @@ export function parseAssText(text: string): SubtitleParseResult {
       if (endSec > maxAnyEndSec) {
         maxAnyEndSec = endSec;
       }
+      if (startSec >= 0 && startSec < minAnyStartSec) {
+        minAnyStartSec = startSec;
+      }
       // 过滤从 0:00:00 硬编码到 1:00:00 的画布标题/遮罩占位层，避免把短片误算成 60 分钟
       const isHourPlaceholder =
         startSec === 0 &&
         (endSec === 3600 || endSec === 3599) &&
         (/遮罩|mask|标题|title|logo|水印/i.test(style) || cleaned.trim().length <= 40);
-      if (!isHourPlaceholder && endSec > maxNormalEndSec) {
-        maxNormalEndSec = endSec;
+      if (!isHourPlaceholder) {
+        if (endSec > maxNormalEndSec) {
+          maxNormalEndSec = endSec;
+        }
+        if (startSec >= 0 && startSec < minNormalStartSec) {
+          minNormalStartSec = startSec;
+        }
       }
     }
   }
 
   const { jpChars, cnChars } = countJpAndCnChars(dialogueLines.join('\n'));
-  const finalDuration = maxNormalEndSec > 0 ? maxNormalEndSec : maxAnyEndSec;
+  const rawMax = maxNormalEndSec > 0 ? maxNormalEndSec : maxAnyEndSec;
+  const rawMin = maxNormalEndSec > 0 ? minNormalStartSec : minAnyStartSec;
+  const isMidSegment =
+    Number.isFinite(rawMin) && rawMax > rawMin && rawMin >= 180 && rawMin / rawMax >= 0.2;
+  const finalDuration = isMidSegment ? rawMax - rawMin : rawMax;
   return {
     cnChars,
     jpChars,
@@ -106,25 +121,35 @@ export function parseAssText(text: string): SubtitleParseResult {
   };
 }
 
+function parseClockTokenSec(token: string): number | null {
+  const parts = token.split(':').map((p) => Number(p));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 3) {
+    const [h = 0, m = 0, s = 0] = parts;
+    if (m >= 60 || s >= 60) return null;
+    return h * 3600 + m * 60 + s;
+  }
+  if (parts.length === 2) {
+    const [m = 0, s = 0] = parts;
+    if (s >= 60) return null;
+    return m * 60 + s;
+  }
+  return null;
+}
+
 export function parseTitleTimeRangeSec(title: string | null | undefined): number {
   if (!title) return 0;
   const s = title.replace(/：/g, ':').trim();
   if (!s) return 0;
 
-  // HH:MM:SS - HH:MM:SS
-  const hmsRange = s.match(/(\d+):(\d{1,2}):(\d{1,2})\s*[-~～–—]+\s*(\d+):(\d{1,2}):(\d{1,2})/);
-  if (hmsRange) {
-    const t1 = Number(hmsRange[1]) * 3600 + Number(hmsRange[2]) * 60 + Number(hmsRange[3]);
-    const t2 = Number(hmsRange[4]) * 3600 + Number(hmsRange[5]) * 60 + Number(hmsRange[6]);
-    if (t2 > t1) return t2 - t1;
-  }
-
-  // MM:SS - MM:SS
-  const msRange = s.match(/(\d{1,3}):(\d{2})\s*[-~～–—]+\s*(\d{1,3}):(\d{2})/);
-  if (msRange) {
-    const t1 = Number(msRange[1]) * 60 + Number(msRange[2]);
-    const t2 = Number(msRange[3]) * 60 + Number(msRange[4]);
-    if (t2 > t1) return t2 - t1;
+  // 兼容 HH:MM:SS - HH:MM:SS、MM:SS - MM:SS 以及混合格式（如 36:37-01:00:33）
+  const rangeRe = /(\d{1,3}:\d{2}(?::\d{2})?)\s*[-~～–—]+\s*(\d{1,3}:\d{2}(?::\d{2})?)/g;
+  for (const match of s.matchAll(rangeRe)) {
+    const t1 = parseClockTokenSec(match[1] ?? '');
+    const t2 = parseClockTokenSec(match[2] ?? '');
+    if (t1 !== null && t2 !== null && t2 > t1) {
+      return t2 - t1;
+    }
   }
 
   return 0;

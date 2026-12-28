@@ -123,6 +123,7 @@ export function parseSrtText(text: string): {
   durationSec: number;
 } {
   let maxEndSec = 0;
+  let minStartSec = Number.POSITIVE_INFINITY;
   const contentLines: string[] = [];
   const timeRe =
     /(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})/;
@@ -132,10 +133,17 @@ export function parseSrtText(text: string): {
     if (!line || /^\d+$/.test(line)) continue;
     const tm = line.match(timeRe);
     if (tm) {
+      const startSec =
+        Number(tm[1]) * 3600 + Number(tm[2]) * 60 + Number(tm[3]) + Number(`0.${tm[4]}`);
       const endSec =
         Number(tm[5]) * 3600 + Number(tm[6]) * 60 + Number(tm[7]) + Number(`0.${tm[8]}`);
-      if (endSec > maxEndSec && endSec < 24 * 3600) {
-        maxEndSec = endSec;
+      if (endSec > 0 && endSec < 24 * 3600) {
+        if (endSec > maxEndSec) {
+          maxEndSec = endSec;
+        }
+        if (startSec >= 0 && startSec < minStartSec) {
+          minStartSec = startSec;
+        }
       }
       continue;
     }
@@ -143,10 +151,16 @@ export function parseSrtText(text: string): {
   }
 
   const { jpChars, cnChars } = countJpAndCnChars(contentLines.join('\n'));
+  const isMidSegment =
+    Number.isFinite(minStartSec) &&
+    maxEndSec > minStartSec &&
+    minStartSec >= 180 &&
+    minStartSec / maxEndSec >= 0.2;
+  const finalDuration = isMidSegment ? maxEndSec - minStartSec : maxEndSec;
   return {
     cnChars,
     jpChars,
-    durationSec: Math.round(maxEndSec),
+    durationSec: Math.round(finalDuration),
   };
 }
 

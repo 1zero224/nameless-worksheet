@@ -125,6 +125,8 @@ describe('upload-checks', () => {
 
   it('shares ASS and duration helpers accurately', () => {
     expect(parseTitleTimeRangeSec('P1 0：00：00 - 0：19：58')).toBe(1198);
+    expect(parseTitleTimeRangeSec('36:37-01:00:33')).toBe(1436);
+    expect(parseTitleTimeRangeSec('0:55:00 - 1:10:00')).toBe(900);
     expect(parseDurationSec('22min25s')).toBe(1345);
     const parsed = parseAssText(
       [
@@ -134,5 +136,25 @@ describe('upload-checks', () => {
       ].join('\n'),
     );
     expect(parsed.durationSec).toBe(180);
+
+    // 中后段分段字幕（如第二部分 36:37 ~ 1:00:18）按跨度计算，不把前段空白算进去
+    const midSegment = parseAssText(
+      [
+        '[Events]',
+        'Dialogue: 0,0:36:37.00,0:36:40.00,Default,,0,0,0,,第二部分开始',
+        'Dialogue: 0,1:00:15.00,1:00:18.00,Default,,0,0,0,,第二部分结束',
+      ].join('\n'),
+    );
+    expect(midSegment.durationSec).toBe(1421);
+
+    // 正常带 2 分钟片头的完整视频，仍按完整时长 24 分钟计（不扣减片头）
+    const normalIntro = parseAssText(
+      [
+        '[Events]',
+        'Dialogue: 0,0:02:00.00,0:02:05.00,Default,,0,0,0,,正片开始',
+        'Dialogue: 0,0:23:55.00,0:24:00.00,Default,,0,0,0,,正片结束',
+      ].join('\n'),
+    );
+    expect(normalIntro.durationSec).toBe(1440);
   });
 });
